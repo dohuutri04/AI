@@ -256,6 +256,42 @@
         {% endfor %}
       </div>
     </div>
+
+    <div class="editor-card" id="review-requests-section" style="margin-top:20px;">
+      <h2 class="editor-card-title">📩 Yêu Cầu Xem Xét Học Lại (Môn Bị Hủy Do Nhắc Nhở)</h2>
+      {% if review_requests %}
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        {% for rr in review_requests %}
+        <div style="padding:12px 14px;border:1px solid var(--neutral-200);border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div style="flex:1;min-width:220px;">
+            <strong>{{ rr.student_name }}</strong> <span style="color:var(--neutral-500);font-size:0.85rem;">({{ rr.student_email }})</span>
+            <div style="font-size:0.86rem;color:#334155;margin-top:4px;">
+              Lý do học viên: <em>{{ rr.student_reason or 'Chưa điền lý do' }}</em>
+            </div>
+            <div style="font-size:0.8rem;margin-top:4px;font-weight:700;">
+              Trạng thái:
+              {% if rr.status == 'pending' %}⏳ Chờ bạn duyệt
+              {% elif rr.status == 'awaiting_appeal' %}⛔ Học viên chưa gửi lý do
+              {% elif rr.status == 'approved' %}✅ Đã duyệt cho học lại
+              {% elif rr.status == 'rejected' %}❌ Không duyệt (buộc ĐK lại)
+              {% else %}🔄 Đã đăng ký lại{% endif %}
+            </div>
+          </div>
+          {% if rr.status in ['pending', 'awaiting_appeal'] %}
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn-primary" style="padding:8px 12px;" onclick="decideInstructorReview({{ rr.id }}, 'approve')">✅ Duyệt cho học lại</button>
+            <button type="button" class="btn-outline-sm" style="color:#dc2626;border-color:#fca5a5;" onclick="decideInstructorReview({{ rr.id }}, 'reject')">❌ Không duyệt</button>
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div style="text-align:center;padding:18px;color:var(--neutral-400);font-size:0.9rem;">
+        Chưa có học viên nào gửi yêu cầu xem xét cho khóa học này.
+      </div>
+      {% endif %}
+    </div>
   </div>
 
   <div style="height:70px;"></div>
@@ -461,6 +497,24 @@ async function deleteCourseFile(id, title) {
     } else {
       showToast(data.message || 'Không thể xóa file.', 'error');
     }
+  } catch {
+    showToast('Lỗi kết nối.', 'error');
+  }
+}
+
+async function decideInstructorReview(reqId, decision) {
+  const note = decision === 'reject'
+    ? (prompt('Nhập lý do không duyệt (học viên buộc phải đăng ký lại từ đầu):', '') || '')
+    : (prompt('Ghi chú duyệt cho học lại (không bắt buộc):', 'Đồng ý cho học lại môn này.') || '');
+  try {
+    const res = await fetch(`/api/courses/${COURSE_ID}/review-requests/${reqId}/decide`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, reviewer_note: note })
+    });
+    const data = await res.json();
+    showToast(data.message || 'Đã xử lý.', data.success ? 'success' : 'error');
+    if (data.success) setTimeout(() => location.reload(), 700);
   } catch {
     showToast('Lỗi kết nối.', 'error');
   }

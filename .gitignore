@@ -1,0 +1,38 @@
+# Biến môi trường & API Key bí mật (TUYỆT ĐỐI không đẩy lên GitHub)
+.env
+.env.*
+!.env.example
+
+# Python cache & môi trường ảo
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# File tạm của Microsoft Word & hệ điều hành
+~$*.docx
+~$*.doc
+.DS_Store
+Thumbs.db
+
+# Thư mục so sánh tạm, backup cũ & log
+_compare/
+docs/backups/
+*.log
+
+# File mẫu của người khác & bản nháp báo cáo cũ (chỉ giữ DATN_DoHuuTri_2205010.docx & Baocao/)
+DATN_BuiThiNhuThao_22070003.docx
+DATN_DoHuuTri_22050010.docx
+DoHuuTri-22050010.docx
+Bao Cao DAN_Tri.pdf
+EduConnect_Flask.docx
+EduConnect_Flask.pdf
+word.docx
+
+# Node / Expo Mobile
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/*.tsbuildinfo

@@ -1,0 +1,178 @@
+{% extends 'layout.html' %}
+{% block title %}Xem Xét Kết Quả Môn Học · EduConnect{% endblock %}
+
+{% block content %}
+<div style="max-width:780px;margin:36px auto;padding:0 18px;">
+  <div style="margin-bottom:16px;">
+    <a href="{{ url_for('tai_khoan') }}" style="color:#2563eb;text-decoration:none;font-weight:600;">← Quay lại Tài khoản của tôi</a>
+  </div>
+
+  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 4px 18px rgba(15,23,42,0.06);">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:0.84rem;color:#64748b;font-weight:600;">MÔN HỌC ĐƯỢC XEM XÉT</div>
+        <h1 style="margin:6px 0 4px;font-size:1.45rem;color:#0f172a;">{{ course.title }}</h1>
+        <p style="margin:0;font-size:0.9rem;color:#475569;">Giảng viên phụ trách: <strong>{{ course.instructor_name or 'EduConnect' }}</strong></p>
+      </div>
+      {% if review_request %}
+      <span style="padding:6px 12px;border-radius:999px;font-size:0.82rem;font-weight:700;
+        {% if review_request.status == 'approved' %}background:#dcfce7;color:#166534;
+        {% elif review_request.status == 'rejected' or review_request.status == 're_enrolled' %}background:#fee2e2;color:#991b1b;
+        {% elif review_request.status == 'pending' %}background:#fef3c7;color:#92400e;
+        {% else %}background:#fee2e2;color:#b91c1c;{% endif %}">
+        {% if review_request.status == 'awaiting_appeal' %}⛔ Đã hủy kết quả — Cần gửi xem xét
+        {% elif review_request.status == 'pending' %}⏳ Đang chờ giảng viên duyệt
+        {% elif review_request.status == 'approved' %}✅ Đã duyệt — Được học lại
+        {% elif review_request.status == 'rejected' %}❌ Không duyệt — Buộc đăng ký lại từ đầu
+        {% else %}🔄 Đã đăng ký học lại{% endif %}
+      </span>
+      {% endif %}
+    </div>
+
+    {% if not review_request %}
+    <div style="margin-top:20px;padding:16px;border-radius:12px;background:#f0fdf4;border:1px solid #86efac;color:#166534;">
+      Môn học này hiện không bị hủy kết quả. Bạn có thể tiếp tục học bình thường.
+      {% if first_lesson_id %}
+      <div style="margin-top:12px;">
+        <a href="{{ url_for('xem_bai_hoc', lesson_id=first_lesson_id) }}" class="btn-primary-sm">Vào học ngay →</a>
+      </div>
+      {% endif %}
+    </div>
+    {% else %}
+    <div style="margin-top:18px;padding:14px 16px;border-radius:12px;background:#fef2f2;border:1px solid #fecaca;color:#7f1d1d;">
+      <div style="font-weight:700;margin-bottom:4px;">📌 Lý do bị hủy kết quả môn học</div>
+      <div style="font-size:0.92rem;line-height:1.55;">{{ review_request.cancel_reason }}</div>
+      <div style="font-size:0.82rem;margin-top:6px;color:#991b1b;">
+        Tiến độ trước khi bị hủy: <strong>{{ review_request.previous_progress or 0 }}%</strong>
+        {% if review_request.created_at %} • Thời điểm hủy: <strong>{{ (review_request.created_at|string)[:19] }}</strong>{% endif %}
+      </div>
+    </div>
+
+    {% if warning_history and (warning_history.notifications or warning_history.monitoring_logs) %}
+    <div style="margin-top:16px;padding:14px 16px;border-radius:12px;background:#f8fafc;border:1px solid #cbd5e1;">
+      <div style="font-weight:700;color:#0f172a;margin-bottom:10px;">
+        🔔 Lịch sử nhắc nhở &amp; Giám sát từ AI ({{ warning_history.notifications|length }} thông báo)
+      </div>
+      {% if warning_history.notifications %}
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        {% for wn in warning_history.notifications %}
+        <div style="padding:10px 12px;border-radius:8px;background:#fff;border:1px solid {{ '#fecaca' if wn.notif_type == 'course_cancelled' else '#fde68a' if wn.notif_type == 'inactivity_warning' else '#e2e8f0' }};">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <strong style="font-size:0.88rem;color:#0f172a;">{{ wn.title }}</strong>
+            <span style="font-size:0.78rem;color:#64748b;">🕒 {{ wn.created_at }}</span>
+          </div>
+          <div style="font-size:0.84rem;color:#334155;line-height:1.5;">{{ wn.message }}</div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if warning_history.monitoring_logs %}
+      <div style="margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1;">
+        <div style="font-size:0.82rem;font-weight:700;color:#475569;margin-bottom:6px;">Nhật ký giám sát hành vi liên quan:</div>
+        {% for ml in warning_history.monitoring_logs %}
+        <div style="font-size:0.8rem;color:#475569;margin-bottom:4px;">
+          • [{{ ml.created_at }}] <strong>{{ ml.event_type }}</strong>: {{ ml.details }}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% if review_request.status in ['awaiting_appeal', 'pending'] %}
+      {% if review_request.status == 'pending' %}
+      <div style="margin-top:16px;padding:14px 16px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;">
+        <strong>⏳ Bạn đã gửi yêu cầu xem xét!</strong><br>
+        <span style="font-size:0.9rem;">Lý do đã gửi: <em>"{{ review_request.student_reason }}"</em></span><br>
+        <span style="font-size:0.82rem;">Vui lòng chờ giảng viên ({{ course.instructor_name or 'EduConnect' }}) duyệt. Bạn có thể cập nhật lại lý do bên dưới nếu cần.</span>
+      </div>
+      {% endif %}
+
+      <form id="review-appeal-form" style="margin-top:20px;">
+        <label for="appeal-reason" style="display:block;font-weight:700;color:#1e293b;margin-bottom:8px;">
+          ✍️ Điền lý do gửi giảng viên xem xét để được học lại môn này
+        </label>
+        <textarea id="appeal-reason" rows="4" required
+          placeholder="Ví dụ: Em bận lịch thi học kỳ / gặp sự cố sức khỏe nên bị gián đoạn 10 ngày. Em cam kết sẽ sắp xếp lịch học bù đầy đủ và hoàn thành đúng lộ trình..."
+          style="width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;resize:vertical;box-sizing:border-box;">{{ review_request.student_reason or '' }}</textarea>
+        <div id="appeal-msg" style="margin-top:10px;font-size:0.88rem;font-weight:600;"></div>
+        <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button type="submit" id="appeal-submit-btn" class="btn-primary-sm" style="padding:10px 18px;font-size:0.92rem;">
+            📩 {{ 'Cập nhật lý do xem xét' if review_request.status == 'pending' else 'Gửi xem xét cho giảng viên' }}
+          </button>
+          <span style="font-size:0.82rem;color:#64748b;">
+            • Nếu giảng viên <strong>duyệt</strong>: bạn được mở khóa học lại môn này ngay.<br>
+            • Nếu giảng viên <strong>không duyệt</strong>: bạn buộc phải đăng ký lại để học lại từ đầu.
+          </span>
+        </div>
+      </form>
+    {% elif review_request.status == 'approved' %}
+      <div style="margin-top:18px;padding:16px;border-radius:12px;background:#f0fdf4;border:1px solid #86efac;color:#166534;">
+        <strong>✅ Giảng viên đã duyệt cho bạn học lại môn học này!</strong>
+        {% if review_request.reviewer_note %}
+        <div style="margin-top:6px;font-size:0.9rem;">Phản hồi của giảng viên: <em>"{{ review_request.reviewer_note }}"</em></div>
+        {% endif %}
+        {% if first_lesson_id %}
+        <div style="margin-top:12px;">
+          <a href="{{ url_for('xem_bai_hoc', lesson_id=first_lesson_id) }}" class="btn-primary-sm">▶️ Bắt đầu học lại ngay</a>
+        </div>
+        {% endif %}
+      </div>
+    {% elif review_request.status == 'rejected' %}
+      <div style="margin-top:18px;padding:16px;border-radius:12px;background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;">
+        <strong>❌ Giảng viên không duyệt yêu cầu xem xét.</strong>
+        <p style="margin:6px 0 10px;font-size:0.9rem;">
+          {% if review_request.reviewer_note %}Lý do từ chối: <em>"{{ review_request.reviewer_note }}"</em><br>{% endif %}
+          Theo quy định, đăng ký cũ của môn học này đã bị hủy hoàn toàn — bạn buộc phải <strong>đăng ký lại khóa học</strong> và học lại từ đầu.
+        </p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button type="button" class="btn-primary-sm" onclick="reEnrollCourse({{ course.id }})">🔄 Đăng ký lại khóa học ngay</button>
+          <a href="{{ url_for('tat_ca_khoa_hoc') }}" class="btn-outline-sm">Xem tất cả khóa học</a>
+        </div>
+      </div>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.getElementById('review-appeal-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('appeal-submit-btn');
+  const msg = document.getElementById('appeal-msg');
+  const reason = (document.getElementById('appeal-reason')?.value || '').trim();
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/courses/{{ course.id }}/review-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason })
+    });
+    const data = await res.json();
+    msg.style.color = data.success ? '#166534' : '#dc2626';
+    msg.textContent = data.message || '';
+    if (data.success) setTimeout(() => location.reload(), 700);
+  } catch {
+    msg.style.color = '#dc2626';
+    msg.textContent = 'Không thể gửi yêu cầu xem xét.';
+  }
+  btn.disabled = false;
+});
+
+async function reEnrollCourse(courseId) {
+  try {
+    const res = await fetch(`/enroll/${courseId}`, { method: 'POST' });
+    const data = await res.json();
+    alert(data.message || 'Đã xử lý đăng ký.');
+    if (data.success) {
+      if (data.first_lesson_id) location.href = `/xem-bai-hoc/${data.first_lesson_id}`;
+      else location.href = '/tai-khoan-cua-toi';
+    }
+  } catch {
+    alert('Lỗi kết nối máy chủ.');
+  }
+}
+</script>
+{% endblock %}

@@ -24,6 +24,7 @@
         <nav class="main-nav" id="main-nav">
             <a href="{{ url_for('trang_chu') }}" class="nav-link {% if request.endpoint == 'trang_chu' %}active{% endif %}">Trang Chủ</a>
             <a href="{{ url_for('tat_ca_khoa_hoc') }}" class="nav-link {% if request.endpoint == 'tat_ca_khoa_hoc' %}active{% endif %}">Khóa Học</a>
+            <a href="{{ url_for('bang_xep_hang') }}" class="nav-link {% if request.endpoint == 'bang_xep_hang' %}active{% endif %}">Bảng Xếp Hạng</a>
             {% if current_user %}
             <a href="{{ url_for('teacher_jobs_board') }}" class="nav-link {% if request.endpoint in ['teacher_jobs_board', 'apply_teacher_job', 'my_teacher_applications', 'my_teacher_invitations', 'course_teacher_center'] %}active{% endif %}">Tuyển Giáo Viên</a>
             {% endif %}
@@ -34,11 +35,11 @@
         <div class="header-actions">
             {% if current_user %}
                 {% if not current_user.is_admin %}
-                <a href="{{ url_for('my_teacher_applications') }}" class="btn-outline-sm" style="position:relative;">
-                    Thong bao
-                    {% if header_app_update_count and header_app_update_count > 0 %}
+                <a href="{{ url_for('thong_bao') }}" class="btn-outline-sm" style="position:relative;">
+                    🔔 Thông Báo
+                    {% if header_notif_count and header_notif_count > 0 %}
                     <span style="position:absolute;top:-8px;right:-8px;min-width:18px;height:18px;padding:0 5px;background:#dc2626;color:#fff;border-radius:999px;font-size:0.68rem;line-height:18px;font-weight:700;text-align:center;">
-                        {{ header_app_update_count }}
+                        {{ header_notif_count }}
                     </span>
                     {% endif %}
                 </a>

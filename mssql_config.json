@@ -1,0 +1,10 @@
+{
+  "backend": "mssql",
+  "server": ".\\SQLEXPRESS",
+  "database": "EduConnect",
+  "driver": "ODBC Driver 17 for SQL Server",
+  "trusted_connection": true,
+  "trust_server_certificate": true,
+  "username": "",
+  "password": ""
+}

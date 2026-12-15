@@ -93,3 +93,96 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => { bar.style.height = targetH; }, 100);
   });
 });
+
+// ---- AI Engine Switcher (Internal <-> Google Gemini) ------------------------
+function syncAdminAiSwitchUI(cfg) {
+  if (!cfg) return;
+  const isGemini = cfg.active_mode === 'gemini';
+
+  const topBtn = document.getElementById('topbar-ai-toggle-btn');
+  if (topBtn) {
+    topBtn.dataset.mode = cfg.active_mode;
+    topBtn.textContent = isGemini ? '✨ AI: Gemini' : '🤖 AI: Nội bộ';
+    topBtn.style.background = isGemini ? '#dcfce7' : '#f1f5f9';
+    topBtn.style.color = isGemini ? '#166534' : '#334155';
+    topBtn.style.borderColor = isGemini ? '#86efac' : '#cbd5e1';
+  }
+
+  const toggleInput = document.getElementById('admin-ai-toggle-input');
+  if (toggleInput) toggleInput.checked = isGemini;
+
+  const modeBadge = document.getElementById('admin-ai-mode-badge');
+  if (modeBadge) {
+    modeBadge.textContent = isGemini
+      ? `✨ Đang chạy: AI Gemini (${cfg.gemini_model || 'gemini-3.5-flash-lite'})`
+      : '🤖 Đang chạy: AI Nội bộ (Rule-Based)';
+    modeBadge.style.background = isGemini ? '#dcfce7' : '#e2e8f0';
+    modeBadge.style.color = isGemini ? '#166534' : '#1e293b';
+  }
+
+  const keyBadge = document.getElementById('admin-ai-key-badge');
+  if (keyBadge) {
+    keyBadge.textContent = cfg.has_gemini_key
+      ? `🔑 Key Gemini: ${cfg.gemini_key_masked}`
+      : '⚠️ Chưa có GEMINI_API_KEY';
+    keyBadge.style.background = cfg.has_gemini_key ? '#eff6ff' : '#fef2f2';
+    keyBadge.style.color = cfg.has_gemini_key ? '#1d4ed8' : '#b91c1c';
+  }
+
+  const modelSel = document.getElementById('admin-gemini-model-select');
+  if (modelSel && cfg.gemini_model) {
+    modelSel.value = cfg.gemini_model;
+  }
+}
+
+async function applyAdminAiEngineUpdate(payload) {
+  try {
+    const res = await fetch('/admin/ai-engine/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showAdminToast(data.message || 'Không thể cập nhật chế độ AI.', 'error');
+      return null;
+    }
+    syncAdminAiSwitchUI(data.data);
+    showAdminToast(data.message, 'success');
+    return data.data;
+  } catch {
+    showAdminToast('Lỗi kết nối khi đổi chế độ AI.', 'error');
+    return null;
+  }
+}
+
+async function toggleAdminAiEngine(enableGemini) {
+  await applyAdminAiEngineUpdate({ ai_mode: enableGemini ? 'gemini' : 'internal' });
+}
+
+async function quickToggleAdminAiFromTopbar() {
+  const topBtn = document.getElementById('topbar-ai-toggle-btn');
+  const current = topBtn?.dataset?.mode || 'internal';
+  const next = current === 'gemini' ? 'internal' : 'gemini';
+  await applyAdminAiEngineUpdate({ ai_mode: next });
+}
+
+async function saveAdminGeminiConfig(e) {
+  e.preventDefault();
+  const keyEl = document.getElementById('admin-gemini-key-input');
+  const modelEl = document.getElementById('admin-gemini-model-select');
+  const payload = {
+    ai_mode: 'gemini',
+    gemini_model: modelEl ? modelEl.value : 'gemini-3.5-flash-lite',
+  };
+  if (keyEl && keyEl.value.trim()) {
+    payload.gemini_api_key = keyEl.value.trim();
+  }
+  const updated = await applyAdminAiEngineUpdate(payload);
+  if (updated && keyEl) {
+    keyEl.value = '';
+    if (updated.has_gemini_key) {
+      keyEl.placeholder = `Đổi GEMINI_API_KEY mới (đã lưu ${updated.gemini_key_masked})`;
+    }
+  }
+}

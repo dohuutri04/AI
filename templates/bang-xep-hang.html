@@ -1,0 +1,104 @@
+{% extends "layout.html" %}
+{% block title %}Bảng Xếp Hạng Học Viên – EduConnect{% endblock %}
+{% block extra_css %}
+<style>
+.lb-hero { background: linear-gradient(135deg, #1e1b4b, #3730a3); color: #fff; padding: 42px 0; }
+.lb-hero h1 { color: #fff; margin: 0 0 8px; font-size: 2rem; }
+.lb-hero p { color: #c7d2fe; margin: 0; }
+.lb-tabs { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
+.lb-tab { padding: 8px 16px; border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: #334155; font-weight: 600; font-size: 0.86rem; text-decoration: none; }
+.lb-tab.active { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+.lb-podium { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 28px; }
+.lb-podium-card { background: #fff; border: 2px solid #e2e8f0; border-radius: 16px; padding: 20px; text-align: center; box-shadow: 0 4px 14px rgba(15,23,42,0.05); }
+.lb-podium-card.pos-1 { border-color: #f59e0b; background: linear-gradient(180deg, #fffbeb, #fff); }
+.lb-podium-card.pos-2 { border-color: #94a3b8; }
+.lb-podium-card.pos-3 { border-color: #d97706; }
+.lb-table-wrap { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; overflow-x: auto; }
+.lb-table { width: 100%; border-collapse: collapse; min-width: 720px; }
+.lb-table th, .lb-table td { padding: 14px 16px; text-align: left; border-bottom: 1px solid #f1f5f9; font-size: 0.9rem; }
+.lb-table th { background: #f8fafc; color: #475569; font-weight: 700; font-size: 0.8rem; text-transform: uppercase; }
+.lb-rank-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: #f1f5f9; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="lb-hero">
+  <div class="container">
+    <h1>🏆 Bảng Xếp Hạng Học Viên EduConnect</h1>
+    <p>Vinh danh những học viên có điểm tích lũy, độ tin cậy và chất lượng học tập xuất sắc nhất.</p>
+    {% if my_entry %}
+    <div style="margin-top:16px;display:inline-flex;gap:14px;flex-wrap:wrap;background:rgba(255,255,255,0.14);padding:10px 16px;border-radius:12px;font-size:0.9rem;">
+      <span>Vị trí của bạn: <strong>#{{ my_entry.position }}</strong></span>
+      <span>Hạng: <strong>{{ my_entry.rank_badge }} {{ my_entry.rank_name }}</strong></span>
+      <span>XP: <strong>{{ my_entry.xp }}</strong></span>
+      <span>Độ tin cậy: <strong>{{ my_entry.reliability_score }}/100</strong></span>
+      <span>Chất lượng: <strong>{{ my_entry.quality_score }}/100</strong></span>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<section class="section">
+  <div class="container">
+    <div class="lb-tabs">
+      <a href="?sort=total_score" class="lb-tab {% if sort_by=='total_score' %}active{% endif %}">🏆 Tổng Hợp</a>
+      <a href="?sort=xp" class="lb-tab {% if sort_by=='xp' %}active{% endif %}">⚡ Điểm XP</a>
+      <a href="?sort=quality" class="lb-tab {% if sort_by=='quality' %}active{% endif %}">⭐ Chất Lượng</a>
+      <a href="?sort=reliability" class="lb-tab {% if sort_by=='reliability' %}active{% endif %}">🛡️ Độ Tin Cậy</a>
+      <a href="?sort=courses" class="lb-tab {% if sort_by=='courses' %}active{% endif %}">📚 Khóa Hoàn Thành</a>
+    </div>
+
+    {% if leaderboard[:3] %}
+    <div class="lb-podium">
+      {% for item in leaderboard[:3] %}
+      <div class="lb-podium-card pos-{{ item.position }}">
+        <div style="font-size:2rem;">{{ ['🥇','🥈','🥉'][loop.index0] }}</div>
+        <h3 style="margin:6px 0 4px;">{{ item.name }}</h3>
+        <div class="lb-rank-pill" style="color:{{ item.rank_color }};">{{ item.rank_badge }} Hạng {{ item.rank_name }}</div>
+        <div style="margin-top:12px;font-size:1.25rem;font-weight:800;color:#4f46e5;">{{ item.total_score }} điểm</div>
+        <div style="margin-top:8px;font-size:0.82rem;color:#475569;">
+          {{ item.xp }} XP · 🛡️ {{ item.reliability_score }}/100 · ⭐ {{ item.quality_score }}/100
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="lb-table-wrap">
+      <table class="lb-table">
+        <thead>
+          <tr>
+            <th>Hạng</th>
+            <th>Học Viên</th>
+            <th>Cấp Bậc</th>
+            <th>XP</th>
+            <th>Độ Tin Cậy</th>
+            <th>Chất Lượng</th>
+            <th>Khóa Xong</th>
+            <th>Tổng Điểm</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in leaderboard %}
+          <tr {% if current_user and row.user_id == current_user.id %}style="background:#eef2ff;font-weight:600;"{% endif %}>
+            <td><strong>#{{ row.position }}</strong></td>
+            <td>
+              {{ row.name }}
+              {% if row.is_blocked %}<span style="font-size:0.72rem;color:#dc2626;margin-left:6px;">(Đang bị khóa)</span>{% endif %}
+            </td>
+            <td><span class="lb-rank-pill" style="color:{{ row.rank_color }};">{{ row.rank_badge }} {{ row.rank_name }}</span></td>
+            <td>{{ row.xp }} XP</td>
+            <td>🛡️ {{ row.reliability_score }}/100</td>
+            <td>⭐ {{ row.quality_score }}/100</td>
+            <td>{{ row.completed_courses }} khóa ({{ row.lessons_done }} bài)</td>
+            <td><strong style="color:#4f46e5;">{{ row.total_score }}</strong></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="8" style="text-align:center;padding:30px;color:#64748b;">Chưa có dữ liệu xếp hạng.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{% endblock %}

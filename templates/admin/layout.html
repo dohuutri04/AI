@@ -41,6 +41,9 @@
       <a href="{{ url_for('admin_users') }}" class="sidebar-link {% if request.endpoint=='admin_users' %}active{% endif %}">
         <span class="sl-icon">👥</span> Học Viên
       </a>
+      <a href="{{ url_for('admin_monitoring') }}" class="sidebar-link {% if request.endpoint=='admin_monitoring' %}active{% endif %}">
+        <span class="sl-icon">🛡️</span> Giám Sát &amp; AI Block
+      </a>
       <a href="{{ url_for('admin_categories') }}" class="sidebar-link {% if request.endpoint=='admin_categories' %}active{% endif %}">
         <span class="sl-icon">🏷️</span> Danh Mục
       </a>
@@ -89,7 +92,20 @@
       <span class="breadcrumb-sep">›</span>
       <span class="topbar-title">{% block page_title %}Dashboard{% endblock %}</span>
     </div>
-    <div class="topbar-actions">
+    <div class="topbar-actions" style="display:flex;align-items:center;gap:8px;">
+      {% set top_ai_cfg = get_ai_engine_settings() %}
+      <button type="button"
+              id="topbar-ai-toggle-btn"
+              data-mode="{{ top_ai_cfg.active_mode }}"
+              onclick="quickToggleAdminAiFromTopbar()"
+              title="Bấm để chuyển nhanh giữa AI Nội bộ và AI Gemini"
+              style="cursor:pointer;border:1px solid {{ '#86efac' if top_ai_cfg.active_mode == 'gemini' else '#cbd5e1' }};background:{{ '#dcfce7' if top_ai_cfg.active_mode == 'gemini' else '#f1f5f9' }};color:{{ '#166534' if top_ai_cfg.active_mode == 'gemini' else '#334155' }};padding:5px 12px;border-radius:999px;font-size:0.78rem;font-weight:700;">
+        {% if top_ai_cfg.active_mode == 'gemini' %}
+          ✨ AI: Gemini
+        {% else %}
+          🤖 AI: Nội bộ
+        {% endif %}
+      </button>
       <a href="{{ url_for('trang_chu') }}" target="_blank" class="topbar-btn" title="Xem website">🌐</a>
       <a href="{{ url_for('admin_logout') }}" class="topbar-btn topbar-logout" title="Đăng xuất">🚪</a>
     </div>

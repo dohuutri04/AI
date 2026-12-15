@@ -18,7 +18,10 @@
     <button type="submit">🔍</button>
     {% if q %}<a href="{{ url_for('admin_users') }}" class="clear-search">✕</a>{% endif %}
   </form>
-  <span class="toolbar-info">Tổng: <strong>{{ total }}</strong> học viên</span>
+  <div style="display:flex;align-items:center;gap:12px;">
+    <span class="toolbar-info">Tổng: <strong>{{ total }}</strong> học viên</span>
+    <button class="btn-admin-primary" onclick="runAIMonitorFromUsers()">🤖 Quét AI Cảnh Báo / Block</button>
+  </div>
 </div>
 
 <div class="dash-card">
@@ -29,6 +32,9 @@
           <th>ID</th>
           <th>Học Viên</th>
           <th>Email</th>
+          <th>Hạng / XP</th>
+          <th>Tin Cậy / Chất Lượng</th>
+          <th>Trạng Thái AI</th>
           <th>Khóa Học</th>
           <th>Ngày Tham Gia</th>
           <th>Thao Tác</th>
@@ -45,18 +51,33 @@
             </div>
           </td>
           <td class="td-email">{{ u.email }}</td>
+          <td>{{ u.rank_meta.badge }} {{ u.rank_meta.name }} ({{ u.xp }} XP)</td>
+          <td>🛡️ {{ u.reliability_score }} · ⭐ {{ u.quality_score }}</td>
+          <td>
+            {% if u.is_blocked %}
+              <span style="color:#dc2626;font-weight:700;">⛔ Bị khóa ({{ u.inactivity_warnings or 3 }}/3)</span>
+            {% elif (u.inactivity_warnings or 0) > 0 %}
+              <span style="color:#d97706;font-weight:700;">⚠️ Nhắc {{ u.inactivity_warnings }}/3</span>
+            {% else %}
+              <span style="color:#16a34a;">✓ Hoạt động</span>
+            {% endif %}
+          </td>
           <td><span class="badge-enroll">{{ u.enroll_count }} khóa</span></td>
           <td class="td-date">{{ u.created_at[:10] if u.created_at else '—' }}</td>
           <td>
             <div class="td-actions">
               <button class="btn-view" onclick="viewUser({{ u.id }})" title="Chi tiết">👁️</button>
+              <button class="btn-view" onclick="openEvaluateUser({{ u.id }}, '{{ u.name|replace("'","\\'") }}', {{ u.reliability_score }}, {{ u.quality_score }})" title="Đánh giá tin cậy/chất lượng">⭐</button>
+              {% if u.is_blocked %}
+              <button class="btn-add-balance" onclick="unblockUserFromAdmin({{ u.id }})" title="Mở khóa học viên">🔓</button>
+              {% endif %}
               <button class="btn-add-balance" onclick="openAddBalance({{ u.id }}, '{{ u.name|replace("'","\\'") }}')" title="Cộng tiền vào ví">➕</button>
               <button class="btn-delete" onclick="deleteUser({{ u.id }}, '{{ u.name|replace("'","\\'") }}')" title="Xóa">🗑️</button>
             </div>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="6" class="td-empty">Không tìm thấy học viên nào.</td></tr>
+        <tr><td colspan="9" class="td-empty">Không tìm thấy học viên nào.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -128,6 +149,35 @@
   </div>
 </div>
 
+<!-- Modal Evaluate User -->
+<div class="admin-modal-overlay" id="modal-evaluate-user" onclick="closeAdminModal(event,'modal-evaluate-user')">
+  <div class="admin-modal admin-modal-sm">
+    <div class="am-header">
+      <h2>⭐ Đánh Giá Học Viên</h2>
+      <button onclick="closeModal('modal-evaluate-user')">✕</button>
+    </div>
+    <div class="am-form" style="padding:20px 24px;">
+      <p style="margin:0 0 12px;">Học viên: <strong id="eval-modal-name"></strong></p>
+      <div class="am-field">
+        <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:6px;">Độ tin cậy (0 - 100)</label>
+        <input type="number" id="eval-modal-rel" min="0" max="100" value="80" style="width:100%;padding:8px 12px;border-radius:8px;border:1px solid var(--a-border);">
+      </div>
+      <div class="am-field" style="margin-top:12px;">
+        <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:6px;">Chất lượng học tập (0 - 100)</label>
+        <input type="number" id="eval-modal-qual" min="0" max="100" value="80" style="width:100%;padding:8px 12px;border-radius:8px;border:1px solid var(--a-border);">
+      </div>
+      <div class="am-field" style="margin-top:12px;">
+        <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:6px;">Nhận xét</label>
+        <input type="text" id="eval-modal-comment" placeholder="Ghi nhận thái độ, tiến độ và chất lượng bài làm..." style="width:100%;padding:8px 12px;border-radius:8px;border:1px solid var(--a-border);">
+      </div>
+    </div>
+    <div class="am-footer">
+      <button onclick="closeModal('modal-evaluate-user')" class="btn-admin-ghost">Hủy</button>
+      <button onclick="submitEvaluateUser()" class="btn-admin-primary">Lưu Đánh Giá</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal confirm delete -->
 <div class="admin-modal-overlay" id="modal-confirm-delete-user" onclick="closeAdminModal(event,'modal-confirm-delete-user')">
   <div class="admin-modal admin-modal-sm">
@@ -170,13 +220,26 @@ async function viewUser(id) {
   const data = await res.json();
   const u = data.user;
   const enrolls = data.enrollments;
+  const ev = data.evaluation || {};
+  const mon = data.monitoring || {};
   document.getElementById('user-detail-body').innerHTML = `
     <div class="user-detail-card">
       <div class="udc-avatar">${u.name[0]}</div>
       <div class="udc-info">
         <h3>${u.name}</h3>
         <p>${u.email}</p>
-        <span>Tham gia: ${u.created_at ? u.created_at.slice(0,10) : '—'}</span>
+        <span>Tham gia: ${u.created_at ? u.created_at.slice(0,10) : '—'} • Hạng: ${u.student_rank || 'bronze'} (${u.rank_points || 0} XP)</span>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px;">
+      <div style="padding:10px;border-radius:8px;background:var(--a-bg);border:1px solid var(--a-border);">
+        <small>Độ tin cậy</small><div style="font-weight:800;">🛡️ ${ev.reliability_score ?? u.reliability_score ?? 80}/100</div>
+      </div>
+      <div style="padding:10px;border-radius:8px;background:var(--a-bg);border:1px solid var(--a-border);">
+        <small>Chất lượng</small><div style="font-weight:800;">⭐ ${ev.quality_score ?? u.quality_score ?? 75}/100</div>
+      </div>
+      <div style="padding:10px;border-radius:8px;background:var(--a-bg);border:1px solid var(--a-border);">
+        <small>Giám sát &amp; Cảnh báo</small><div style="font-weight:800;">${mon.focus_score ?? 100}/100 (${u.inactivity_warnings || 0}/3)</div>
       </div>
     </div>
     <h4 style="margin:20px 0 12px;font-size:.9rem;text-transform:uppercase;letter-spacing:.08em;color:var(--a-text-muted);">
@@ -253,5 +316,42 @@ document.getElementById('btn-confirm-delete-user').addEventListener('click', asy
   if (data.success) setTimeout(() => location.reload(), 800);
   else { btn.textContent = 'Xóa Học Viên'; btn.disabled = false; }
 });
+
+async function runAIMonitorFromUsers() {
+  const res = await fetch('/admin/users/run-ai-monitor', { method: 'POST' });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 900);
+}
+
+async function unblockUserFromAdmin(uid) {
+  const res = await fetch(`/admin/users/unblock/${uid}`, { method: 'POST' });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 700);
+}
+
+let evalTargetUserId = null;
+function openEvaluateUser(uid, name, rel, qual) {
+  evalTargetUserId = uid;
+  document.getElementById('eval-modal-name').textContent = name;
+  document.getElementById('eval-modal-rel').value = Math.round(rel || 80);
+  document.getElementById('eval-modal-qual').value = Math.round(qual || 80);
+  document.getElementById('eval-modal-comment').value = '';
+  openModal('modal-evaluate-user');
+}
+
+async function submitEvaluateUser() {
+  if (!evalTargetUserId) return;
+  const fd = new URLSearchParams({
+    reliability_rating: document.getElementById('eval-modal-rel').value,
+    quality_rating: document.getElementById('eval-modal-qual').value,
+    comment: document.getElementById('eval-modal-comment').value
+  });
+  const res = await fetch(`/admin/users/evaluate/${evalTargetUserId}`, { method: 'POST', body: fd });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 700);
+}
 </script>
 {% endblock %}

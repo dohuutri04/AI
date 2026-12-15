@@ -11,6 +11,7 @@ import { AuthScreen } from '../screens/AuthScreen';
 import { CourseDetailScreen } from '../screens/CourseDetailScreen';
 import { CoursesScreen } from '../screens/CoursesScreen';
 import { DashboardScreen } from '../screens/DashboardScreen';
+import { LeaderboardScreen } from '../screens/LeaderboardScreen';
 import { LearningScreen } from '../screens/LearningScreen';
 import { RecruitmentScreen } from '../screens/RecruitmentScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
@@ -24,6 +25,7 @@ function tabIcon(routeName: string, focused: boolean) {
   if (routeName === 'Dashboard') return <Ionicons name={focused ? 'grid' : 'grid-outline'} color={color} size={size} />;
   if (routeName === 'Courses') return <Ionicons name={focused ? 'book' : 'book-outline'} color={color} size={size} />;
   if (routeName === 'Learning') return <Ionicons name={focused ? 'school' : 'school-outline'} color={color} size={size} />;
+  if (routeName === 'Leaderboard') return <Ionicons name={focused ? 'trophy' : 'trophy-outline'} color={color} size={size} />;
   if (routeName === 'Recruitment') return <Ionicons name={focused ? 'briefcase' : 'briefcase-outline'} color={color} size={size} />;
   return <Ionicons name={focused ? 'settings' : 'settings-outline'} color={color} size={size} />;
 }
@@ -40,11 +42,12 @@ function MainTabs() {
         tabBarIcon: ({ focused }) => tabIcon(route.name, focused),
       })}
     >
-      <Tab.Screen name="Dashboard" component={DashboardScreen} options={{ title: 'Tong quan' }} />
-      <Tab.Screen name="Courses" component={CoursesScreen} options={{ title: 'Khoa hoc' }} />
-      <Tab.Screen name="Learning" component={LearningScreen} options={{ title: 'Hoc tap' }} />
-      <Tab.Screen name="Recruitment" component={RecruitmentScreen} options={{ title: 'Tuyen GV' }} />
-      <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Cai dat' }} />
+      <Tab.Screen name="Dashboard" component={DashboardScreen} options={{ title: 'Tổng quan' }} />
+      <Tab.Screen name="Courses" component={CoursesScreen} options={{ title: 'Khóa học' }} />
+      <Tab.Screen name="Learning" component={LearningScreen} options={{ title: 'Học tập' }} />
+      <Tab.Screen name="Leaderboard" component={LeaderboardScreen} options={{ title: 'Xếp hạng' }} />
+      <Tab.Screen name="Recruitment" component={RecruitmentScreen} options={{ title: 'Tuyển GV' }} />
+      <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Cài đặt' }} />
     </Tab.Navigator>
   );
 }
@@ -68,7 +71,7 @@ export function AppNavigator() {
         ) : (
           <>
             <Stack.Screen name="Main" component={MainTabs} options={{ headerShown: false }} />
-            <Stack.Screen name="CourseDetail" component={CourseDetailScreen} options={{ title: 'Chi tiet khoa hoc' }} />
+            <Stack.Screen name="CourseDetail" component={CourseDetailScreen} options={{ title: 'Chi tiết khóa học' }} />
           </>
         )}
       </Stack.Navigator>

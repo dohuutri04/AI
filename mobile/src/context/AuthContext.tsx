@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { api } from '../services/api';
+import { api, initializeApiBaseUrl, setAuthToken } from '../services/api';
 import { User } from '../types';
 
 type AuthContextValue = {
@@ -19,6 +19,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     (async () => {
+      await initializeApiBaseUrl();
       const cached = await AsyncStorage.getItem('auth_user');
       if (cached) setUser(JSON.parse(cached));
       try {
@@ -26,6 +27,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (res.success && res.data?.user) {
           setUser(res.data.user);
           await AsyncStorage.setItem('auth_user', JSON.stringify(res.data.user));
+        } else if (res.error_code === 'UNAUTHORIZED' || res.error_code === 'USER_BLOCKED') {
+          setUser(null);
+          await AsyncStorage.removeItem('auth_user');
+          await setAuthToken(null);
         }
       } catch (_err) {
         // Ignore boot-time network failures and allow auth screen rendering.
@@ -41,14 +46,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading,
       login: async (email, password) => {
         const res = await api.login(email, password);
-        if (!res.success || !res.data?.user) return { ok: false, message: res.message || 'Dang nhap that bai' };
+        if (!res.success || !res.data?.user) return { ok: false, message: res.message || 'Đăng nhập thất bại' };
+        if (res.data.token) await setAuthToken(res.data.token);
         setUser(res.data.user);
         await AsyncStorage.setItem('auth_user', JSON.stringify(res.data.user));
         return { ok: true, message: res.message };
       },
       register: async (name, email, password) => {
         const res = await api.register(name, email, password);
-        if (!res.success || !res.data?.user) return { ok: false, message: res.message || 'Dang ky that bai' };
+        if (!res.success || !res.data?.user) return { ok: false, message: res.message || 'Đăng ký thất bại' };
+        if (res.data.token) await setAuthToken(res.data.token);
         setUser(res.data.user);
         await AsyncStorage.setItem('auth_user', JSON.stringify(res.data.user));
         return { ok: true, message: res.message };
@@ -56,6 +63,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout: async () => {
         await api.logout();
         setUser(null);
+        await setAuthToken(null);
         await AsyncStorage.removeItem('auth_user');
       },
     }),

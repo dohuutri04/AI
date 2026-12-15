@@ -82,11 +82,95 @@ function switchLessonTab(tab, btn) {
 // ══════════════════════════════════════════
 
 let exerciseStarted = false;
+let exerciseStartTime = null;
 let answers = {};
 let totalQuestions = 0;
+let studyStatus = (typeof INITIAL_STUDY_STATUS !== 'undefined' && INITIAL_STUDY_STATUS) ? INITIAL_STUDY_STATUS : { can_take_quiz: true };
+
+function updateStudyGateUI(status) {
+  if (!status) return;
+  studyStatus = status;
+  const videoPill = document.getElementById('gate-video-pill');
+  const matPill = document.getElementById('gate-mat-pill');
+  const overallPill = document.getElementById('gate-overall-pill');
+  const startBtn = document.getElementById('start-exercise-btn');
+  const gateBox = document.getElementById('quiz-study-gate');
+  const videoStatus = document.getElementById('video-watch-status');
+  const videoBtn = document.getElementById('confirm-video-btn');
+
+  if (videoPill) videoPill.textContent = status.video_ok ? '✅ Video' : '⏳ Video';
+  if (matPill) {
+    const viewed = Number(status.viewed_materials_count || 0);
+    const total = Number(status.total_materials || 0);
+    matPill.textContent = `${status.materials_ok ? '✅' : '⏳'} Tài liệu (${viewed}/${total})`;
+  }
+  const unlocked = (typeof IS_INSTRUCTOR !== 'undefined' && IS_INSTRUCTOR) || Boolean(status.can_take_quiz);
+  if (overallPill) {
+    overallPill.textContent = unlocked ? '🔓 Đã mở khóa làm bài' : '🔒 Xem tài liệu & video để làm bài';
+    overallPill.style.background = unlocked ? '#dcfce7' : '#fef3c7';
+    overallPill.style.color = unlocked ? '#166534' : '#92400e';
+  }
+  if (startBtn) {
+    startBtn.disabled = !unlocked;
+    startBtn.style.opacity = unlocked ? '1' : '.5';
+    startBtn.style.cursor = unlocked ? 'pointer' : 'not-allowed';
+    startBtn.textContent = unlocked ? 'Bắt Đầu Làm Bài' : '🔒 Chưa mở khóa';
+  }
+  if (gateBox) gateBox.style.display = unlocked ? 'none' : 'block';
+  if (videoStatus && status.video_ok) {
+    videoStatus.textContent = '✅ Đã xem video bài giảng';
+  }
+  if (videoBtn && status.video_ok) {
+    videoBtn.textContent = '✓ Đã xem video';
+  }
+}
+
+async function markMaterialViewed(matId, btn) {
+  try {
+    const res = await fetch('/api/lesson/track-study', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lesson_id: LESSON_ID, material_id: matId })
+    });
+    const payload = await res.json();
+    if (payload.success && payload.data) {
+      updateStudyGateUI(payload.data);
+      const stEl = document.getElementById(`mat-read-status-${matId}`);
+      if (stEl) stEl.textContent = '✅ Đã xem tài liệu này';
+      if (btn) btn.textContent = '✓ Đã đọc';
+      showToast(payload.data.can_take_quiz ? '🔓 Đã đủ điều kiện mở khóa bài tập!' : 'Đã ghi nhận đọc tài liệu.', 'success');
+    }
+  } catch {}
+}
+
+async function confirmVideoWatched(progressPct = 100) {
+  try {
+    const res = await fetch('/api/lesson/track-study', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lesson_id: LESSON_ID,
+        video_watched: 1,
+        video_progress_pct: progressPct,
+        watch_seconds: videoWatchSeconds
+      })
+    });
+    const payload = await res.json();
+    if (payload.success && payload.data) {
+      updateStudyGateUI(payload.data);
+      showToast(payload.data.can_take_quiz ? '🔓 Đã xem video và mở khóa bài tập!' : 'Đã ghi nhận xem video!', 'success');
+    }
+  } catch {}
+}
 
 function startExercise() {
+  const unlocked = (typeof IS_INSTRUCTOR !== 'undefined' && IS_INSTRUCTOR) || Boolean(studyStatus?.can_take_quiz);
+  if (!unlocked) {
+    showToast('Bạn cần xem tài liệu và video bài giảng trước khi làm bài tập!', 'error');
+    return;
+  }
   exerciseStarted = true;
+  exerciseStartTime = Date.now();
   answers = {};
   totalQuestions = document.querySelectorAll('.exercise-card').length;
 
@@ -197,10 +281,14 @@ async function submitExerciseAttempt() {
     const fd = new FormData();
     fd.append('lesson_id', LESSON_ID);
     fd.append('answers_json', JSON.stringify(answerPayload));
+    if (exerciseStartTime) {
+      fd.append('elapsed_seconds', String(Math.max(0, Math.round((Date.now() - exerciseStartTime) / 1000))));
+    }
 
     const res = await fetch('/submit-lesson-quiz', { method: 'POST', body: fd });
     const payload = await res.json();
     if (!payload.success || !payload.data) {
+      if (payload.study_status) updateStudyGateUI(payload.study_status);
       throw new Error(payload.message || 'Nộp kết quả thất bại');
     }
     const data = payload.data;
@@ -482,28 +570,182 @@ let autoSaveTimer = null;
 
 const noteArea = document.getElementById('lesson-note');
 if (noteArea) {
-  try { noteArea.value = localStorage.getItem(NOTE_KEY) || ''; } catch (e) {}
+  try {
+    if (typeof HAS_SERVER_NOTE === 'undefined' || !HAS_SERVER_NOTE) {
+      const localVal = localStorage.getItem(NOTE_KEY) || '';
+      if (localVal && !noteArea.value) noteArea.value = localVal;
+    }
+  } catch (e) {}
   noteArea.addEventListener('input', () => {
     clearTimeout(autoSaveTimer);
     const indicator = document.getElementById('note-autosave');
     if (indicator) indicator.textContent = '...';
-    autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = setTimeout(async () => {
       try {
         localStorage.setItem(NOTE_KEY, noteArea.value);
-        if (indicator) { indicator.textContent = '✓ Đã lưu'; setTimeout(() => { indicator.textContent = ''; }, 2000); }
+        await syncNoteToServer(noteArea.value, true);
+        if (indicator) { indicator.textContent = '✓ Đã đồng bộ'; setTimeout(() => { indicator.textContent = ''; }, 2000); }
       } catch (e) {}
-    }, 800);
+    }, 900);
   });
+}
+
+async function syncNoteToServer(content, silent = false) {
+  if (typeof LESSON_ID === 'undefined') return;
+  try {
+    const res = await fetch(`/api/lesson/${LESSON_ID}/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content })
+    });
+    const data = await res.json();
+    if (!silent && data.success) {
+      showToast(data.message || 'Đã đồng bộ ghi chú!', 'success');
+    }
+  } catch {}
 }
 
 function saveNote() {
   try {
     localStorage.setItem(NOTE_KEY, noteArea.value);
-    showToast('Ghi chú đã được lưu!', 'success');
+    syncNoteToServer(noteArea.value, false);
   } catch (e) {
     showToast('Không thể lưu ghi chú.', 'error');
   }
 }
+
+async function logHomeStudyFromLesson() {
+  try {
+    const res = await fetch('/api/home-study/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: `Ôn tập bài #${LESSON_ID} tại nhà`,
+        lesson_id: LESSON_ID,
+        course_id: COURSE_ID,
+        study_minutes: 25
+      })
+    });
+    const data = await res.json();
+    showToast(data.message || 'Đã ghi nhận phiên học ở nhà!', data.success ? 'success' : 'error');
+  } catch {
+    showToast('Không thể ghi nhận phiên học ở nhà lúc này.', 'error');
+  }
+}
+
+// ══════════════════════════════════════════
+// VIDEO TRACKING & LEARNER MONITORING
+// ══════════════════════════════════════════
+let videoWatchSeconds = Number(studyStatus?.watch_seconds || 0);
+let activeStudySeconds = 0;
+let lastUserActionAt = Date.now();
+let idleWarned = false;
+
+['mousemove', 'keydown', 'scroll', 'click'].forEach(evt => {
+  document.addEventListener(evt, () => {
+    lastUserActionAt = Date.now();
+    if (idleWarned) {
+      idleWarned = false;
+      const alertEl = document.getElementById('monitoring-alert-banner');
+      if (alertEl) alertEl.style.display = 'none';
+    }
+  }, { passive: true });
+});
+
+function formatDurationMMSS(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+const html5Video = document.getElementById('lesson-html5-video');
+if (html5Video) {
+  let reported60 = false;
+  html5Video.addEventListener('timeupdate', () => {
+    if (!html5Video.duration) return;
+    const pct = Math.round((html5Video.currentTime / html5Video.duration) * 100);
+    if (pct >= 60 && !reported60) {
+      reported60 = true;
+      confirmVideoWatched(pct);
+    }
+  });
+  html5Video.addEventListener('ended', () => confirmVideoWatched(100));
+}
+
+// Bộ đếm thời gian học tập & video
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  const idleSec = (Date.now() - lastUserActionAt) / 1000;
+  if (idleSec >= 90) {
+    if (!idleWarned) {
+      idleWarned = true;
+      const alertEl = document.getElementById('monitoring-alert-banner');
+      if (alertEl) {
+        alertEl.innerHTML = '⏰ <strong>Giám sát phát hiện bạn đang không tương tác (>90s):</strong> Bộ đếm học tập tạm dừng. Hãy di chuyển chuột hoặc click để tiếp tục.';
+        alertEl.style.display = 'block';
+      }
+      fetch('/api/monitoring/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_type: 'idle_timeout', lesson_id: LESSON_ID, details: 'Không tương tác >90 giây' })
+      }).then(r => r.json()).then(p => {
+        if (p?.data?.focus_score !== undefined) {
+          const el = document.getElementById('mon-focus-score');
+          if (el) el.textContent = p.data.focus_score;
+        }
+      }).catch(() => {});
+    }
+    return;
+  }
+  activeStudySeconds += 1;
+  videoWatchSeconds += 1;
+  const timerEl = document.getElementById('mon-study-timer');
+  if (timerEl) timerEl.textContent = formatDurationMMSS(activeStudySeconds);
+  const vTimerEl = document.getElementById('video-watch-timer');
+  if (vTimerEl) vTimerEl.textContent = String(videoWatchSeconds);
+}, 1000);
+
+// Heartbeat giám sát mỗi 20 giây
+if (typeof LESSON_ID !== 'undefined') {
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if ((Date.now() - lastUserActionAt) / 1000 >= 90) return;
+    fetch('/api/monitoring/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lesson_id: LESSON_ID, duration_seconds: 20 })
+    }).then(r => r.json()).then(p => {
+      if (p?.data?.focus_score !== undefined) {
+        const el = document.getElementById('mon-focus-score');
+        if (el) el.textContent = p.data.focus_score;
+      }
+    }).catch(() => {});
+  }, 20000);
+
+  // Phát hiện chuyển tab khi đang làm bài hoặc học bài
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      const detail = exerciseStarted ? 'Chuyển tab khi đang làm bài tập kiểm tra' : 'Rời khỏi màn hình bài học';
+      const alertEl = document.getElementById('monitoring-alert-banner');
+      if (alertEl) {
+        alertEl.innerHTML = `🛡️ <strong>Cảnh báo giám sát:</strong> Hệ thống vừa ghi nhận bạn chuyển tab (${detail}). Vui lòng giữ tập trung để bảo vệ Độ tin cậy!`;
+        alertEl.style.display = 'block';
+      }
+      fetch('/api/monitoring/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_type: 'tab_switch', lesson_id: LESSON_ID, details: detail })
+      }).then(r => r.json()).then(p => {
+        if (p?.data?.focus_score !== undefined) {
+          const el = document.getElementById('mon-focus-score');
+          if (el) el.textContent = p.data.focus_score;
+        }
+      }).catch(() => {});
+    }
+  });
+}
+
+updateStudyGateUI(studyStatus);
 
 // ── Sidebar toggle (mobile) ──
 function toggleLessonSidebar() {

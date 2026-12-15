@@ -1,0 +1,280 @@
+{% extends "admin/layout.html" %}
+{% block title %}Giám Sát & AI Auto-Block{% endblock %}
+{% block page_title %}Giám Sát Học Tập &amp; Tiên Quyết{% endblock %}
+
+{% block content %}
+<div class="admin-toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:12px;">
+  <div>
+    <strong>🛡️ Hệ Thống Giám Sát Người Học &amp; AI Tự Động Khóa (Sau 3 Lần Nhắc)</strong>
+  </div>
+  <button class="btn-admin-primary" onclick="runAIMonitorScan()">🤖 Chạy AI Quét Cảnh Báo / Block</button>
+</div>
+
+{% include 'admin/_ai_engine_card.html' %}
+
+<div class="dash-card" style="margin-bottom:24px;">
+  <div class="dash-card-header">
+    <h3>👥 Trạng Thái Giám Sát, Độ Tin Cậy &amp; Chất Lượng Học Viên</h3>
+  </div>
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>Học Viên</th>
+          <th>Hạng / XP</th>
+          <th>Tin Cậy / Chất Lượng</th>
+          <th>Tập Trung / Phút Học</th>
+          <th>Cảnh Báo AI</th>
+          <th>Trạng Thái</th>
+          <th>Thao Tác</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in learners %}
+        <tr>
+          <td><strong>{{ u.name }}</strong><br><small style="color:var(--a-text-muted);">{{ u.email }}</small></td>
+          <td>{{ u.student_rank or 'bronze' }} ({{ u.rank_points or 0 }} XP)</td>
+          <td>🛡️ {{ u.reliability_score }}/100 · ⭐ {{ u.quality_score }}/100</td>
+          <td>{{ u.focus_score }}/100 · {{ u.total_study_minutes }}p (Tab: {{ u.tab_switch_count }})</td>
+          <td><strong>{{ u.inactivity_warnings or 0 }}/3</strong></td>
+          <td>
+            {% if u.is_blocked %}
+              <span style="color:#dc2626;font-weight:700;">⛔ Đã bị AI khóa</span>
+              <div style="font-size:0.74rem;color:#991b1b;">{{ u.blocked_reason }}</div>
+            {% else %}
+              <span style="color:#16a34a;font-weight:600;">✓ {{ u.monitoring_label }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="td-actions">
+              {% if u.is_blocked %}
+              <button class="btn-view" onclick="unblockLearner({{ u.id }})" title="Mở khóa">🔓</button>
+              {% endif %}
+              <button class="btn-view" onclick="openEvalModal({{ u.id }}, {{ u.name|tojson }}, {{ u.reliability_score }}, {{ u.quality_score }})" title="Đánh giá">⭐</button>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="dash-card" style="margin-bottom:24px;">
+  <div class="dash-card-header">
+    <h3>📌 Quản Lý Môn Học Tiên Quyết (Học Môn Nào Trước / Sau)</h3>
+  </div>
+  <div style="padding:16px 20px;">
+    <form id="prereq-form" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px;">
+      <select id="prereq-course-id" style="padding:8px 12px;border-radius:8px;border:1px solid var(--a-border);">
+        {% for c in courses %}
+        <option value="{{ c.id }}">Môn học: {{ c.title }}</option>
+        {% endfor %}
+      </select>
+      <span>yêu cầu học trước →</span>
+      <select id="prereq-req-id" style="padding:8px 12px;border-radius:8px;border:1px solid var(--a-border);">
+        {% for c in courses %}
+        <option value="{{ c.id }}">Tiên quyết: {{ c.title }}</option>
+        {% endfor %}
+      </select>
+      <select id="prereq-mandatory" style="padding:8px 12px;border-radius:8px;border:1px solid var(--a-border);">
+        <option value="1">Bắt buộc</option>
+        <option value="0">Khuyến nghị</option>
+      </select>
+      <button type="submit" class="btn-admin-primary">+ Thêm Tiên Quyết</button>
+    </form>
+    <table class="admin-table">
+      <thead><tr><th>Môn Học</th><th>Môn Tiên Quyết (Phải Học Trước)</th><th>Loại</th><th>Xóa</th></tr></thead>
+      <tbody>
+        {% for p in prereqs %}
+        <tr>
+          <td>{{ p.course_title }}</td>
+          <td><strong>{{ p.prereq_title }}</strong></td>
+          <td>{{ 'Bắt buộc' if p.is_mandatory else 'Khuyến nghị' }}</td>
+          <td><button class="btn-delete" onclick="removePrereq({{ p.course_id }}, {{ p.prerequisite_course_id }})">🗑️</button></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="td-empty">Chưa có thiết lập tiên quyết.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="dash-card" style="margin-bottom:18px;">
+  <div class="dash-card-header">
+    <h3>📩 Yêu Cầu Xem Xét Môn Học Bị Hủy Kết Quả (Giảng Viên / Admin Duyệt)</h3>
+  </div>
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>Học Viên</th>
+          <th>Môn Học Bị Hủy</th>
+          <th>Lý Do Học Viên Gửi</th>
+          <th>Trạng Thái</th>
+          <th>Quyết Định</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for rr in review_requests %}
+        <tr>
+          <td><strong>{{ rr.student_name }}</strong><br><small style="color:var(--a-muted)">{{ rr.student_email }}</small></td>
+          <td>{{ rr.course_title }}<br><small style="color:var(--a-muted)">Tiến độ cũ: {{ rr.previous_progress or 0 }}%</small></td>
+          <td style="max-width:280px;">{{ rr.student_reason or 'Chưa điền lý do (đang chờ học viên gửi)' }}</td>
+          <td>
+            {% if rr.status == 'pending' %}
+              <span style="color:#d97706;font-weight:700;">⏳ Chờ duyệt</span>
+            {% elif rr.status == 'awaiting_appeal' %}
+              <span style="color:#dc2626;font-weight:700;">⛔ Chờ gửi lý do</span>
+            {% elif rr.status == 'approved' %}
+              <span style="color:#16a34a;font-weight:700;">✅ Đã duyệt cho học lại</span>
+            {% elif rr.status == 'rejected' %}
+              <span style="color:#991b1b;font-weight:700;">❌ Không duyệt (buộc ĐK lại)</span>
+            {% else %}
+              <span style="color:#2563eb;font-weight:700;">🔄 Đã đăng ký lại</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if rr.status in ['pending', 'awaiting_appeal'] %}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn-view" onclick="decideCourseReview({{ rr.course_id }}, {{ rr.id }}, 'approve')" title="Duyệt cho học lại">✅ Duyệt học lại</button>
+              <button class="btn-view" style="color:#dc2626;" onclick="decideCourseReview({{ rr.course_id }}, {{ rr.id }}, 'reject')" title="Không duyệt - Buộc đăng ký lại từ đầu">❌ Không duyệt</button>
+            </div>
+            {% else %}
+              <small style="color:var(--a-muted)">{{ rr.reviewer_name or 'Đã xử lý' }}</small>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="td-empty">Chưa có yêu cầu xem xét nào.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="dash-card">
+  <div class="dash-card-header">
+    <h3>📋 Nhật Ký Giám Sát Hoạt Động Gần Đây</h3>
+  </div>
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead><tr><th>Thời Gian</th><th>Học Viên</th><th>Sự Kiện</th><th>Mức Độ</th><th>Chi Tiết</th></tr></thead>
+      <tbody>
+        {% for lg in logs %}
+        <tr>
+          <td class="td-date">{{ lg.created_at[:16] if lg.created_at else '' }}</td>
+          <td><strong>{{ lg.user_name }}</strong></td>
+          <td>{{ lg.event_type }}</td>
+          <td>{{ lg.severity }}</td>
+          <td>{{ lg.details }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="td-empty">Chưa có nhật ký giám sát.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="admin-modal-overlay" id="modal-eval-user" onclick="closeAdminModal(event,'modal-eval-user')">
+  <div class="admin-modal admin-modal-sm">
+    <div class="am-header">
+      <h2>⭐ Đánh Giá Học Viên</h2>
+      <button onclick="closeModal('modal-eval-user')">✕</button>
+    </div>
+    <div class="am-form" style="padding:20px 24px;">
+      <p>Học viên: <strong id="eval-user-name"></strong></p>
+      <div class="am-field">
+        <label>Độ tin cậy (0-100)</label>
+        <input type="number" id="eval-rel" min="0" max="100" value="85" style="width:100%;padding:8px;border:1px solid var(--a-border);border-radius:8px;">
+      </div>
+      <div class="am-field" style="margin-top:10px;">
+        <label>Chất lượng (0-100)</label>
+        <input type="number" id="eval-qual" min="0" max="100" value="85" style="width:100%;padding:8px;border:1px solid var(--a-border);border-radius:8px;">
+      </div>
+      <div class="am-field" style="margin-top:10px;">
+        <label>Nhận xét</label>
+        <input type="text" id="eval-comment" placeholder="Nhận xét về thái độ, chất lượng bài làm..." style="width:100%;padding:8px;border:1px solid var(--a-border);border-radius:8px;">
+      </div>
+    </div>
+    <div class="am-footer">
+      <button onclick="closeModal('modal-eval-user')" class="btn-admin-ghost">Hủy</button>
+      <button onclick="submitUserEval()" class="btn-admin-primary">Lưu Đánh Giá</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function runAIMonitorScan() {
+  const res = await fetch('/admin/users/run-ai-monitor', { method: 'POST' });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 900);
+}
+async function decideCourseReview(courseId, reqId, decision) {
+  const note = decision === 'reject'
+    ? (prompt('Nhập lý do không duyệt (học viên sẽ buộc phải đăng ký lại từ đầu):', 'Gián đoạn quá lâu chưa đạt yêu cầu.') || '')
+    : (prompt('Ghi chú duyệt cho học lại (không bắt buộc):', 'Đồng ý cho học lại, hãy duy trì lịch học đều.') || '');
+  const res = await fetch(`/api/courses/${courseId}/review-requests/${reqId}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, reviewer_note: note })
+  });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 700);
+}
+async function unblockLearner(uid) {
+  const res = await fetch(`/admin/users/unblock/${uid}`, { method: 'POST' });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 700);
+}
+let evalUserId = null;
+function openEvalModal(uid, name, rel, qual) {
+  evalUserId = uid;
+  document.getElementById('eval-user-name').textContent = name;
+  document.getElementById('eval-rel').value = Math.round(rel);
+  document.getElementById('eval-qual').value = Math.round(qual);
+  openModal('modal-eval-user');
+}
+async function submitUserEval() {
+  if (!evalUserId) return;
+  const fd = new URLSearchParams({
+    reliability_rating: document.getElementById('eval-rel').value,
+    quality_rating: document.getElementById('eval-qual').value,
+    comment: document.getElementById('eval-comment').value
+  });
+  const res = await fetch(`/admin/users/evaluate/${evalUserId}`, { method: 'POST', body: fd });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 700);
+}
+document.getElementById('prereq-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const cid = document.getElementById('prereq-course-id').value;
+  const pid = document.getElementById('prereq-req-id').value;
+  const mand = document.getElementById('prereq-mandatory').value;
+  const res = await fetch(`/admin/courses/prerequisites/${cid}`, {
+    method: 'POST',
+    body: new URLSearchParams({ action: 'add', prerequisite_course_id: pid, is_mandatory: mand })
+  });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 600);
+});
+async function removePrereq(cid, pid) {
+  const res = await fetch(`/admin/courses/prerequisites/${cid}`, {
+    method: 'POST',
+    body: new URLSearchParams({ action: 'remove', prerequisite_course_id: pid })
+  });
+  const data = await res.json();
+  showAdminToast(data.message, data.success ? 'success' : 'error');
+  if (data.success) setTimeout(() => location.reload(), 600);
+}
+</script>
+{% endblock %}

@@ -193,6 +193,17 @@ video.lesson-video  { width: 100%; aspect-ratio: 16/9; background: #000; display
           <span class="lm-tag">✏️ {{ exercises|length }} bài tập</span>
         {% endif %}
         <span class="lm-tag" id="status-badge">📖 Đang học</span>
+        <span class="lm-tag" id="monitoring-badge" style="background:#eef2ff;color:#3730a3;">
+          🛡️ Tập trung: <strong id="mon-focus-score">{{ monitoring.focus_score if monitoring else 100 }}</strong>/100 · <span id="mon-study-timer">00:00</span>
+        </span>
+      </div>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="{{ url_for('download_lesson_home_pack', lesson_id=lesson.id) }}" class="btn-outline-sm" style="font-size:0.8rem;">
+          📥 Tải gói học ở nhà (Offline)
+        </a>
+        <button type="button" class="btn-outline-sm" style="font-size:0.8rem;" onclick="logHomeStudyFromLesson()">
+          🏠 Ghi nhận phiên học ở nhà
+        </button>
       </div>
     </div>
 
@@ -211,26 +222,55 @@ video.lesson-video  { width: 100%; aspect-ratio: 16/9; background: #000; display
     {% if lesson.video_url %}
     <div class="video-wrapper">
       {% if 'youtube.com' in lesson.video_url or 'youtu.be' in lesson.video_url %}
-      <iframe class="lesson-video"
+      <iframe class="lesson-video" id="lesson-youtube-frame"
         src="{{ lesson.video_url | replace('watch?v=','embed/') | replace('youtu.be/','www.youtube.com/embed/') }}"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
         allowfullscreen></iframe>
       {% else %}
-      <video controls class="lesson-video">
+      <video controls class="lesson-video" id="lesson-html5-video">
         <source src="{{ lesson.video_url }}">
         Trình duyệt không hỗ trợ video.
       </video>
       {% endif %}
+      <div style="padding:10px 14px;background:#1e293b;color:#e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:0.84rem;">
+        <span id="video-watch-status">
+          {% if study_status and study_status.video_ok %}
+            ✅ Đã xem video bài giảng
+          {% else %}
+            🎬 Vui lòng xem video bài giảng để mở khóa phần làm bài tập (<span id="video-watch-timer">0</span>s)
+          {% endif %}
+        </span>
+        <button type="button" id="confirm-video-btn" class="btn-primary-sm" style="font-size:0.78rem;" onclick="confirmVideoWatched()">
+          {% if study_status and study_status.video_ok %}✓ Đã xem video{% else %}✓ Xác nhận đã xem video{% endif %}
+        </button>
+      </div>
     </div>
     {% else %}
     <div class="video-wrapper">
       <div class="video-placeholder">
         <div class="play-icon">▶</div>
         <p style="margin:0;font-weight:600;">Bài học này chưa có video</p>
-        <p style="margin:0;font-size:0.82rem;">Đọc tài liệu học bên dưới</p>
+        <p style="margin:0;font-size:0.82rem;">Đọc tài liệu học bên dưới để mở khóa bài tập</p>
       </div>
     </div>
     {% endif %}
+
+    <!-- Thanh trạng thái điều kiện làm bài & cảnh báo giám sát -->
+    <div id="study-gate-summary" style="margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid #cbd5e1;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div style="font-size:0.86rem;color:#334155;">
+        <strong>🔐 Điều kiện mở khóa bài tập:</strong>
+        <span id="gate-video-pill" style="margin-left:8px;">{% if not study_status or study_status.video_ok %}✅ Video{% else %}⏳ Video{% endif %}</span>
+        <span id="gate-mat-pill" style="margin-left:8px;">
+          {% if study_status and study_status.materials_ok %}✅ Tài liệu ({{ study_status.viewed_materials_count }}/{{ study_status.total_materials }})
+          {% elif study_status %}⏳ Tài liệu ({{ study_status.viewed_materials_count }}/{{ study_status.total_materials }})
+          {% else %}✅ Tài liệu{% endif %}
+        </span>
+      </div>
+      <span id="gate-overall-pill" style="font-size:0.8rem;font-weight:700;padding:4px 10px;border-radius:999px;{% if is_instructor or (study_status and study_status.can_take_quiz) %}background:#dcfce7;color:#166534;{% else %}background:#fef3c7;color:#92400e;{% endif %}">
+        {% if is_instructor or (study_status and study_status.can_take_quiz) %}🔓 Đã mở khóa làm bài{% else %}🔒 Xem tài liệu & video để làm bài{% endif %}
+      </span>
+    </div>
+    <div id="monitoring-alert-banner" style="display:none;margin:10px 0;padding:10px 14px;border-radius:10px;border:1px solid #fca5a5;background:#fef2f2;color:#991b1b;font-size:0.86rem;"></div>
 
     <!-- Nhắc học AI: sẽ hiện khi user gián đoạn 2-3 ngày -->
     <div id="lesson-ai-reminder" style="display:none;margin:14px 0 10px;padding:12px 14px;border-radius:12px;border:1px solid #fde68a;background:#fffbeb;color:#92400e;"></div>
@@ -274,8 +314,16 @@ video.lesson-video  { width: 100%; aspect-ratio: 16/9; background: #000; display
             </div>
             <button class="material-collapse-btn" type="button">▾</button>
           </div>
-          <div class="material-content" data-content="{{ mat.content or '' }}">
+          <div class="material-content" data-content="{{ mat.content or '' }}" data-material-id="{{ mat.id }}">
             <div class="material-body rendered-content"></div>
+            <div style="margin-top:12px;padding-top:10px;border-top:1px dashed #e2e8f0;display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-size:0.8rem;color:#64748b;" id="mat-read-status-{{ mat.id }}">
+                {% if study_status and mat.id in study_status.viewed_material_ids %}✅ Đã xem tài liệu này{% else %}📖 Đọc tài liệu để tính hoàn thành{% endif %}
+              </span>
+              <button type="button" class="btn-outline-sm" style="font-size:0.78rem;" onclick="markMaterialViewed({{ mat.id }}, this)">
+                {% if study_status and mat.id in study_status.viewed_material_ids %}✓ Đã đọc{% else %}✓ Xác nhận đã đọc tài liệu{% endif %}
+              </button>
+            </div>
           </div>
         </div>
         {% endfor %}
@@ -301,7 +349,13 @@ video.lesson-video  { width: 100%; aspect-ratio: 16/9; background: #000; display
           <h3>Bài Tập Kiểm Tra</h3>
           <p>{{ exercises|length }} câu hỏi · Điểm đạt ≥ 60%</p>
         </div>
-        <button class="btn-primary-sm" onclick="startExercise()">Bắt Đầu Làm Bài</button>
+        <button class="btn-primary-sm" id="start-exercise-btn" onclick="startExercise()" {% if not is_instructor and study_status and not study_status.can_take_quiz %}disabled style="opacity:.5;cursor:not-allowed;"{% endif %}>
+          {% if not is_instructor and study_status and not study_status.can_take_quiz %}🔒 Chưa mở khóa{% else %}Bắt Đầu Làm Bài{% endif %}
+        </button>
+      </div>
+      <div id="quiz-study-gate" style="{% if is_instructor or not study_status or study_status.can_take_quiz %}display:none;{% endif %}margin:12px 0;padding:16px;border-radius:12px;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;">
+        <strong>🔒 Bạn cần xem tài liệu và video bài giảng trước khi làm bài tập!</strong>
+        <p style="margin:6px 0 0;font-size:0.88rem;">Hãy chuyển sang tab <b>Tài Liệu</b>, đọc và bấm xác nhận đã xem tài liệu &amp; video phía trên để hệ thống mở khóa bài tập.</p>
       </div>
       <div id="exercise-container">
         {% for ex in exercises %}
@@ -367,8 +421,8 @@ video.lesson-video  { width: 100%; aspect-ratio: 16/9; background: #000; display
           </div>
         </div>
         <textarea class="notes-textarea" id="lesson-note"
-          placeholder="Ghi lại những điều quan trọng từ bài học này...&#10;&#10;- Khái niệm cần nhớ&#10;- Câu hỏi cần hỏi&#10;- Ý tưởng thực tế"></textarea>
-        <div class="notes-tip">💡 Ghi chú được lưu tự động trên trình duyệt</div>
+          placeholder="Ghi lại những điều quan trọng từ bài học này...&#10;&#10;- Khái niệm cần nhớ&#10;- Câu hỏi cần hỏi&#10;- Ý tưởng thực tế">{{ saved_note or '' }}</textarea>
+        <div class="notes-tip">💡 Ghi chú được tự động lưu và đồng bộ lên tài khoản để bạn xem lại khi về nhà.</div>
       </div>
     </div>
 
@@ -423,6 +477,8 @@ video.lesson-video  { width: 100%; aspect-ratio: 16/9; background: #000; display
   const IS_INSTRUCTOR = {{ 'true' if is_instructor else 'false' }};
   const TOTAL_LESSONS = {{ all_lessons|length }};
   const IS_DONE_INIT  = {{ 'true' if lesson.id in completed_lessons else 'false' }};
+  const INITIAL_STUDY_STATUS = {{ (study_status or {})|tojson }};
+  const HAS_SERVER_NOTE = {{ 'true' if saved_note else 'false' }};
 
   // Khởi tạo trạng thái hoàn thành
   if (IS_DONE_INIT) {

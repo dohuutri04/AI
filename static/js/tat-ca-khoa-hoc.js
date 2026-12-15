@@ -106,3 +106,33 @@ document.querySelectorAll('.filter-opt').forEach(opt => {
     opt.style.fontWeight = '600';
   });
 });
+
+// ── Toggle quan tâm khóa học ───────────────────
+async function toggleCourseInterest(courseId, btn) {
+  try {
+    const fd = new FormData();
+    fd.append('type', 'bookmark');
+    const res = await fetch(`/api/courses/${courseId}/interest`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!data.success) {
+      showToast(data.message || 'Không thể cập nhật quan tâm.', 'error');
+      return;
+    }
+    const cntEl = document.getElementById(`interest-cnt-${courseId}`);
+    if (cntEl) cntEl.textContent = data.interest_count;
+    if (data.interested) {
+      btn.textContent = '❤️ Đã quan tâm';
+      btn.style.background = '#fef2f2';
+      btn.style.borderColor = '#fca5a5';
+      btn.style.color = '#dc2626';
+    } else {
+      btn.textContent = '🤍 Quan tâm';
+      btn.style.background = '';
+      btn.style.borderColor = '';
+      btn.style.color = '';
+    }
+    showToast(data.message, 'success');
+  } catch {
+    showToast('Lỗi kết nối máy chủ.', 'error');
+  }
+}

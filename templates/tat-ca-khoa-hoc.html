@@ -29,7 +29,15 @@
         </button>
         <span class="result-count"><strong>{{ total }}</strong> khóa học</span>
       </div>
-      <div class="toolbar-right">
+      <div class="toolbar-right" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <select onchange="location.href='?q={{ q }}&category={{ selected_category }}&level={{ level }}&price={{ price_filter }}&sort='+this.value"
+                style="padding:7px 12px;border:1px solid var(--neutral-300);border-radius:8px;font-size:0.84rem;background:var(--white);font-weight:600;color:var(--neutral-700);">
+          <option value="priority" {% if sort=='priority' or not sort %}selected{% endif %}>🔥 Ưu tiên đề xuất & quan tâm</option>
+          <option value="popular" {% if sort=='popular' %}selected{% endif %}>👥 Nhiều học viên nhất</option>
+          <option value="interest" {% if sort=='interest' %}selected{% endif %}>❤️ Quan tâm nhiều nhất</option>
+          <option value="rating" {% if sort=='rating' %}selected{% endif %}>⭐ Đánh giá cao nhất</option>
+          <option value="newest" {% if sort=='newest' %}selected{% endif %}>🆕 Mới nhất</option>
+        </select>
         {% if q %}<span class="active-filter">🔍 "{{ q }}" <a href="{{ url_for('tat_ca_khoa_hoc') }}">✕</a></span>{% endif %}
         {% if selected_category %}<span class="active-filter">📂 {{ selected_category }} <a href="{{ url_for('tat_ca_khoa_hoc') }}">✕</a></span>{% endif %}
         {% if level %}<span class="active-filter">📊 {{ {'beginner':'Cơ bản','intermediate':'Trung cấp','advanced':'Nâng cao'}.get(level,'') }} <a href="{{ url_for('tat_ca_khoa_hoc') }}">✕</a></span>{% endif %}
@@ -103,8 +111,28 @@
                 <span class="course-card__rating">⭐ {{ "%.1f"|format(course.rating) }}</span>
                 <span>🎬 {{ course.total_lessons }} bài</span>
                 <span>👥 {{ "{:,}".format(course.total_students) }}</span>
+                <span>❤️ <span id="interest-cnt-{{ course.id }}">{{ course.interest_count or 0 }}</span></span>
               </div>
+              {% set c_prereqs = prereqs_map.get(course.id, []) %}
+              {% if c_prereqs %}
+              <div style="margin:6px 0;font-size:0.76rem;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:5px 8px;">
+                📌 Tiên quyết:
+                {% for pr in c_prereqs %}
+                  <span style="font-weight:700;">{{ pr.prereq_title }}</span>{% if pr.is_mandatory %} (Bắt buộc){% else %} (Khuyên học){% endif %}{% if not loop.last %}, {% endif %}
+                {% endfor %}
+              </div>
+              {% endif %}
               <p class="course-desc">{{ (course.description or '')[:90] }}{% if course.description and course.description|length > 90 %}...{% endif %}</p>
+              <div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;">
+                {% if current_user %}
+                <button type="button"
+                        class="btn-outline-sm"
+                        style="font-size:0.76rem;padding:4px 10px;{% if course.id in bookmarked_ids %}background:#fef2f2;border-color:#fca5a5;color:#dc2626;{% endif %}"
+                        onclick="toggleCourseInterest({{ course.id }}, this)">
+                  {% if course.id in bookmarked_ids %}❤️ Đã quan tâm{% else %}🤍 Quan tâm{% endif %}
+                </button>
+                {% endif %}
+              </div>
               <div class="course-card__footer">
                 <div class="price-group">
                   <span class="price-now">{{ "{:,.0f}".format(course.price) }}₫</span>

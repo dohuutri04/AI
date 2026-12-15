@@ -1,0 +1,71 @@
+{% set ai_cfg = get_ai_engine_settings() %}
+<div class="dash-card" id="admin-ai-engine-card" style="margin-bottom:24px;border:1px solid #cbd5e1;">
+  <div class="dash-card-header" style="flex-wrap:wrap;gap:12px;">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <h3 style="margin:0;">🧠 Điều Khiển Nguồn AI Hệ Thống</h3>
+      <span id="admin-ai-mode-badge"
+            style="font-size:0.78rem;font-weight:700;padding:4px 10px;border-radius:999px;background:{{ '#dcfce7' if ai_cfg.active_mode == 'gemini' else '#e2e8f0' }};color:{{ '#166534' if ai_cfg.active_mode == 'gemini' else '#1e293b' }};">
+        {% if ai_cfg.active_mode == 'gemini' %}
+          ✨ Đang chạy: AI Gemini ({{ ai_cfg.gemini_model }})
+        {% else %}
+          🤖 Đang chạy: AI Nội bộ (Rule-Based)
+        {% endif %}
+      </span>
+      <span id="admin-ai-key-badge"
+            style="font-size:0.76rem;padding:4px 10px;border-radius:999px;background:{{ '#eff6ff' if ai_cfg.has_gemini_key else '#fef2f2' }};color:{{ '#1d4ed8' if ai_cfg.has_gemini_key else '#b91c1c' }};">
+        {% if ai_cfg.has_gemini_key %}
+          🔑 Key Gemini: {{ ai_cfg.gemini_key_masked }}
+        {% else %}
+          ⚠️ Chưa có GEMINI_API_KEY
+        {% endif %}
+      </span>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-size:0.84rem;font-weight:600;color:#475569;">🤖 AI Nội bộ</span>
+      <label class="edu-switch" title="Bật/tắt chuyển đổi AI Nội bộ và AI Gemini">
+        <input type="checkbox"
+               id="admin-ai-toggle-input"
+               {% if ai_cfg.active_mode == 'gemini' %}checked{% endif %}
+               onchange="toggleAdminAiEngine(this.checked)">
+        <span class="edu-slider"></span>
+      </label>
+      <span style="font-size:0.84rem;font-weight:700;color:#0f766e;">✨ AI Gemini</span>
+    </div>
+  </div>
+
+  <div style="padding:14px 20px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#f8fafc;border-top:1px solid #e2e8f0;">
+    <div style="font-size:0.82rem;color:#475569;flex:1 1 280px;">
+      <strong>Lưu ý:</strong> Nút gạt áp dụng toàn hệ thống (Web &amp; Mobile). Nếu chọn <strong>AI Gemini</strong> nhưng chưa có API Key hoặc key hết hạn/hết credit, hệ thống vẫn tự động fallback về <strong>AI Nội bộ</strong> để không gián đoạn người học.
+    </div>
+    <form id="admin-gemini-config-form" onsubmit="saveAdminGeminiConfig(event)" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+      <input type="password"
+             id="admin-gemini-key-input"
+             placeholder="{{ 'Đổi GEMINI_API_KEY mới (đã lưu ' + ai_cfg.gemini_key_masked + ')' if ai_cfg.has_gemini_key else 'Dán GEMINI_API_KEY (AIza...)' }}"
+             autocomplete="off"
+             style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;min-width:240px;font-size:0.84rem;background:#fff;">
+      <select id="admin-gemini-model-select" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:0.84rem;background:#fff;">
+        <option value="gemini-3.5-flash-lite" {% if ai_cfg.gemini_model == 'gemini-3.5-flash-lite' %}selected{% endif %}>gemini-3.5-flash-lite (Nhanh &amp; ổn định)</option>
+        <option value="gemini-3.8-flash" {% if ai_cfg.gemini_model == 'gemini-3.8-flash' %}selected{% endif %}>gemini-3.8-flash</option>
+        <option value="gemini-3.6-flash" {% if ai_cfg.gemini_model == 'gemini-3.6-flash' %}selected{% endif %}>gemini-3.6-flash</option>
+      </select>
+      <button type="submit" class="btn-admin-primary" style="padding:7px 14px;font-size:0.84rem;">💾 Lưu Key &amp; Bật Gemini</button>
+    </form>
+  </div>
+</div>
+
+<style>
+  .edu-switch { position: relative; display: inline-block; width: 52px; height: 28px; }
+  .edu-switch input { opacity: 0; width: 0; height: 0; }
+  .edu-slider {
+    position: absolute; cursor: pointer; inset: 0;
+    background-color: #94a3b8; transition: .25s; border-radius: 999px;
+  }
+  .edu-slider:before {
+    position: absolute; content: ""; height: 22px; width: 22px; left: 3px; bottom: 3px;
+    background-color: white; transition: .25s; border-radius: 50%;
+    box-shadow: 0 1px 3px rgba(0,0,0,.25);
+  }
+  .edu-switch input:checked + .edu-slider { background-color: #10b981; }
+  .edu-switch input:checked + .edu-slider:before { transform: translateX(24px); }
+</style>

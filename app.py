@@ -5,8 +5,44 @@ import sqlite3, os, secrets, re
 import json
 from functools import wraps
 from datetime import datetime, timedelta
-from services.ai_personalization import generate_ai_personalization as ai_generate_personalization
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from services.ai_personalization import (
+    compare_ai_engines as ai_compare_engines,
+    generate_ai_personalization as ai_generate_personalization,
+    get_ai_engine_settings,
+    load_project_env,
+    update_ai_engine_settings,
+)
+load_project_env()
+from services.db_adapter import open_db_connection
 from services.upload_service import UploadService, UploadServiceError
+from services.learning_ecosystem import (
+    complete_home_study_session,
+    compute_user_evaluation,
+    compute_user_xp_and_rank,
+    decide_course_review_request,
+    ensure_learning_ecosystem_tables,
+    evaluate_user_inactivity,
+    get_course_lock_for_user,
+    get_home_study_dashboard,
+    get_leaderboard,
+    get_learning_roadmap_and_programs,
+    get_lesson_study_status,
+    get_pending_review_requests_for_teacher,
+    get_review_requests_for_manager,
+    get_user_course_review_map,
+    get_user_monitoring_summary,
+    get_user_warning_history,
+    record_monitoring_event,
+    record_study_progress,
+    run_inactivity_monitor_all,
+    submit_course_review_request,
+    sync_enrollment_progress,
+    toggle_course_interest,
+    touch_user_activity,
+    unblock_user,
+    upgrade_student_rank,
+)
 
 # =============================================================================
 # EDUCONNECT FLASK APP
@@ -25,9 +61,7 @@ upload_service = UploadService()
 
 # ---- Database helpers --------------------------------------------------------
 def get_db():
-    conn = sqlite3.connect(DB)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return open_db_connection(DB)
 
 def get_course_image_column(conn):
     """
@@ -178,19 +212,98 @@ def api_error(message, error_code='BAD_REQUEST', status=400):
     return jsonify({'success': False, 'message': message, 'data': None, 'error_code': error_code}), status
 
 def init_db():
-    with open('database.sql', 'r', encoding='utf-8') as f:
-        sql = f.read()
     conn = get_db()
-    conn.executescript(sql)
+    if getattr(conn, 'backend', 'sqlite') == 'mssql':
+        with open('database_mssql.sql', 'r', encoding='utf-8') as f:
+            sql = f.read()
+        # Bỏ phần CREATE DATABASE / USE khi đã kết nối vào database đích
+        lines = [
+            ln for ln in sql.splitlines()
+            if not re.match(r"^\s*(IF\s+DB_ID|CREATE\s+DATABASE|USE\s+\[|BEGIN\s*$|END\s*$)", ln, re.IGNORECASE)
+        ]
+        conn.executescript("\n".join(lines))
+    else:
+        with open('database.sql', 'r', encoding='utf-8') as f:
+            sql = f.read()
+        conn.executescript(sql)
     ensure_teacher_recruitment_tables(conn)
+    ensure_learning_ecosystem_tables(conn)
     conn.commit()
     conn.close()
+
+def _get_token_serializer():
+    return URLSafeTimedSerializer(app.secret_key, salt='educonnect-mobile-auth')
+
+def create_mobile_token(user_id):
+    return _get_token_serializer().dumps({'uid': int(user_id)})
+
+def verify_mobile_token(token):
+    if not token:
+        return None
+    try:
+        data = _get_token_serializer().loads(token, max_age=60 * 60 * 24 * 30)
+        return int(data.get('uid')) if data and data.get('uid') else None
+    except (BadSignature, SignatureExpired, Exception):
+        return None
+
+@app.before_request
+def restore_mobile_token_session():
+    """Hỗ trợ xác thực bằng Bearer Token cho Expo iOS/Android khi cookie session không được giữ qua mạng LAN/Tunnel."""
+    if 'user_id' in session:
+        return None
+    auth_header = (request.headers.get('Authorization') or '').strip()
+    token = ''
+    if auth_header.lower().startswith('bearer '):
+        token = auth_header[7:].strip()
+    elif request.headers.get('X-Mobile-Token'):
+        token = request.headers.get('X-Mobile-Token', '').strip()
+    uid = verify_mobile_token(token)
+    if uid:
+        session['user_id'] = uid
+    return None
+
+@app.after_request
+def add_mobile_cors_headers(response):
+    origin = request.headers.get('Origin')
+    if origin:
+        response.headers['Access-Control-Allow-Origin'] = origin
+        response.headers['Access-Control-Allow-Credentials'] = 'true'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Mobile-Token'
+        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PATCH, PUT, DELETE, OPTIONS'
+    return response
+
+@app.before_request
+def check_blocked_learner():
+    """Chặn học viên đã bị AI tự động block truy cập các chức năng học tập."""
+    if 'user_id' not in session:
+        return None
+    path = request.path or '/'
+    allowed_prefixes = ('/static/', '/logout', '/login', '/admin', '/lien-he', '/api/mobile/auth/login', '/api/mobile/auth/logout')
+    if path.startswith(allowed_prefixes):
+        return None
+    try:
+        conn = get_db()
+        ensure_learning_ecosystem_tables(conn)
+        user = conn.execute('SELECT is_admin, is_blocked, blocked_reason FROM users WHERE id=?', (session['user_id'],)).fetchone()
+        conn.close()
+        if user and not user['is_admin'] and user['is_blocked']:
+            reason = user['blocked_reason'] or 'Tài khoản đã bị AI tự động khóa do không hoạt động sau 3 lần thông báo.'
+            if path.startswith('/api/') or path.startswith('/submit-') or path.startswith('/mark-') or path.startswith('/enroll/'):
+                return jsonify({'success': False, 'message': reason, 'error_code': 'USER_BLOCKED'}), 403
+            session.clear()
+            flash(reason, 'error')
+            return redirect(url_for('trang_chu'))
+    except Exception:
+        pass
+    return None
 
 # ---- Auth guards (route protection) -----------------------------------------
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
+            if (request.path or '').startswith('/api/'):
+                return api_error('Vui lòng đăng nhập để tiếp tục.', 'UNAUTHORIZED', 401)
             flash('Vui lòng đăng nhập để tiếp tục.', 'warning')
             return redirect(url_for('trang_chu'))
         return f(*args, **kwargs)
@@ -218,12 +331,17 @@ def get_current_user():
     return None
 
 
-def generate_ai_personalization(user_id):
+def generate_ai_personalization(user_id, mode_override=None):
     """
     Wrapper gọn cho AI personalization service.
     Tách logic sang module riêng để app.py dễ đọc/sửa.
     """
-    return ai_generate_personalization(user_id=user_id, get_db=get_db, logger=app.logger)
+    return ai_generate_personalization(
+        user_id=user_id,
+        get_db=get_db,
+        logger=app.logger,
+        mode_override=mode_override,
+    )
 
 # ---- Global context cho templates -------------------------------------------
 @app.context_processor
@@ -240,21 +358,25 @@ def admin_helpers():
             return n
         except:
             return 0
-    return {'get_contact_count': get_contact_count}
+    return {
+        'get_contact_count': get_contact_count,
+        'get_ai_engine_settings': get_ai_engine_settings,
+    }
 
 
 @app.context_processor
 def teacher_application_notifications():
     if 'user_id' not in session:
-        return {'header_app_update_count': 0}
+        return {'header_app_update_count': 0, 'header_notif_count': 0}
     try:
         conn = get_db()
         ensure_teacher_recruitment_tables(conn)
+        ensure_learning_ecosystem_tables(conn)
         user = conn.execute('SELECT is_admin FROM users WHERE id=?', (session['user_id'],)).fetchone()
         if not user or user['is_admin']:
             conn.close()
-            return {'header_app_update_count': 0}
-        count = conn.execute(
+            return {'header_app_update_count': 0, 'header_notif_count': 0}
+        app_count = conn.execute(
             'SELECT COUNT(*) as n '
             'FROM teacher_applications a '
             'WHERE a.applicant_id=? '
@@ -262,10 +384,15 @@ def teacher_application_notifications():
             'AND datetime(a.reviewed_at) > datetime(COALESCE((SELECT last_seen_at FROM teacher_application_read_states WHERE user_id=?), "1970-01-01T00:00:00"))',
             (session['user_id'], session['user_id'])
         ).fetchone()['n']
+        ai_unread = conn.execute(
+            'SELECT COUNT(*) as n FROM ai_notifications WHERE user_id=? AND COALESCE(is_read, 0)=0',
+            (session['user_id'],)
+        ).fetchone()['n']
         conn.close()
-        return {'header_app_update_count': int(count or 0)}
+        total = int(app_count or 0) + int(ai_unread or 0)
+        return {'header_app_update_count': int(app_count or 0), 'header_notif_count': total}
     except Exception:
-        return {'header_app_update_count': 0}
+        return {'header_app_update_count': 0, 'header_notif_count': 0}
 
 # =============================================================================
 # PUBLIC ROUTES
@@ -298,33 +425,64 @@ def tat_ca_khoa_hoc():
     category = request.args.get('category', '')
     price_filter = request.args.get('price', '')
     level = request.args.get('level', '')
+    sort = request.args.get('sort', 'priority')
     page = int(request.args.get('page', 1))
     per_page = 9
     conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
     current_user = get_current_user()
 
     base = ('SELECT c.*, u.name as instructor_name, cat.name as category_name '
             'FROM courses c LEFT JOIN users u ON c.instructor_id=u.id '
-            'LEFT JOIN categories cat ON c.category_id=cat.id WHERE 1=1')
+            'LEFT JOIN categories cat ON c.category_id=cat.id '
+            'WHERE COALESCE(c.is_locked, 0)=0')
     params = []
     if q:        base += ' AND c.title LIKE ?'; params.append(f'%{q}%')
     if category: base += ' AND cat.slug=?';     params.append(category)
     if level:    base += ' AND c.level=?';      params.append(level)
     if price_filter == 'free': base += ' AND c.price=0'
     elif price_filter == 'paid': base += ' AND c.price>0'
-    total   = conn.execute(f'SELECT COUNT(*) FROM ({base})', params).fetchone()[0]
-    courses = conn.execute(base + f' ORDER BY c.id DESC LIMIT {per_page} OFFSET {(page-1)*per_page}', params).fetchall()
+
+    order_sql = ' ORDER BY c.id DESC'
+    if sort == 'priority':
+        order_sql = ' ORDER BY (COALESCE(c.interest_count,0)*25 + c.total_students + c.rating*120) DESC, c.id DESC'
+    elif sort == 'popular':
+        order_sql = ' ORDER BY c.total_students DESC, c.rating DESC'
+    elif sort == 'interest':
+        order_sql = ' ORDER BY COALESCE(c.interest_count,0) DESC, c.total_students DESC'
+    elif sort == 'rating':
+        order_sql = ' ORDER BY c.rating DESC, c.total_students DESC'
+
+    total   = conn.execute(f'SELECT COUNT(*) FROM ({base}) AS sub_cnt', params).fetchone()[0]
+    courses = conn.execute(base + order_sql + f' LIMIT {per_page} OFFSET {(page-1)*per_page}', params).fetchall()
     categories = conn.execute('SELECT * FROM categories').fetchall()
+
+    # Tiên quyết cho từng khóa học
+    prereq_rows = conn.execute(
+        'SELECT cp.course_id, cp.prerequisite_course_id, cp.is_mandatory, pc.title as prereq_title '
+        'FROM course_prerequisites cp JOIN courses pc ON cp.prerequisite_course_id=pc.id'
+    ).fetchall()
+    prereqs_map = {}
+    for pr in prereq_rows:
+        prereqs_map.setdefault(pr['course_id'], []).append(dict(pr))
 
     # Check enrollment status for current user
     enrolled_ids = set()
+    completed_ids = set()
     created_ids = set()
+    bookmarked_ids = set()
     first_lesson_ids = {}
     if current_user:
-        rows = conn.execute('SELECT course_id FROM enrollments WHERE user_id=?', (current_user['id'],)).fetchall()
+        rows = conn.execute('SELECT course_id, progress FROM enrollments WHERE user_id=?', (current_user['id'],)).fetchall()
         enrolled_ids = {r['course_id'] for r in rows}
+        completed_ids = {r['course_id'] for r in rows if int(r['progress'] or 0) >= 100}
         rows2 = conn.execute('SELECT id FROM courses WHERE instructor_id=?', (current_user['id'],)).fetchall()
         created_ids = {r['id'] for r in rows2}
+        b_rows = conn.execute(
+            'SELECT course_id FROM course_interests WHERE user_id=? AND interest_type="bookmark"',
+            (current_user['id'],)
+        ).fetchall()
+        bookmarked_ids = {r['course_id'] for r in b_rows}
         # Lấy bài học đầu tiên của mỗi khóa đã đăng ký
         if enrolled_ids:
             placeholders = ','.join('?' * len(enrolled_ids))
@@ -336,8 +494,9 @@ def tat_ca_khoa_hoc():
     conn.close()
     return render_template('tat-ca-khoa-hoc.html', courses=courses, categories=categories,
                            total=total, page=page, total_pages=(total+per_page-1)//per_page,
-                           q=q, selected_category=category, price_filter=price_filter, level=level,
-                           enrolled_ids=enrolled_ids, created_ids=created_ids,
+                           q=q, selected_category=category, price_filter=price_filter, level=level, sort=sort,
+                           enrolled_ids=enrolled_ids, completed_ids=completed_ids, created_ids=created_ids,
+                           bookmarked_ids=bookmarked_ids, prereqs_map=prereqs_map,
                            first_lesson_ids=first_lesson_ids)
 
 @app.route('/search')
@@ -378,12 +537,18 @@ def login():
     email    = request.form.get('email','').strip()
     password = request.form.get('password','')
     conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
     user = conn.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
-    conn.close()
     if user and check_password_hash(user['password'], password):
+        if not user['is_admin'] and user['is_blocked']:
+            reason = user['blocked_reason'] or 'Tài khoản đã bị AI tự động khóa do không hoạt động sau 3 lần thông báo.'
+            conn.close()
+            return jsonify({'success': False, 'message': reason, 'error_code': 'USER_BLOCKED'})
+        conn.close()
         session['user_id']  = user['id']
         session['user_name'] = user['name']
         return jsonify({'success': True, 'message': f'Chào mừng {user["name"]}!', 'is_admin': bool(user['is_admin'])})
+    conn.close()
     return jsonify({'success': False, 'message': 'Email hoặc mật khẩu không đúng.'})
 
 @app.route('/register', methods=['POST'])
@@ -467,11 +632,23 @@ def quen_mat_khau():
 # Các route yêu cầu đăng nhập:
 # - trang tài khoản, AI API, hồ sơ, học tập, ví, ngân hàng, xóa tài khoản
 # =============================================================================
+def ensure_user_profile_columns(conn):
+    """Đảm bảo bảng users có cột phone và bio để người dùng tự do cập nhật hồ sơ."""
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
+    if 'phone' not in cols:
+        conn.execute('ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ""')
+        conn.commit()
+    if 'bio' not in cols:
+        conn.execute('ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ""')
+        conn.commit()
+
+
 @app.route('/tai-khoan')
 @login_required
 def tai_khoan():
     conn = get_db()
     ensure_teacher_recruitment_tables(conn)
+    ensure_user_profile_columns(conn)
     user = conn.execute('SELECT * FROM users WHERE id=?', (session['user_id'],)).fetchone()
     enrolled_courses = conn.execute(
         'SELECT c.*, u.name as instructor_name, e.progress, e.enrolled_at, '
@@ -492,9 +669,9 @@ def tai_khoan():
         'CASE WHEN c.instructor_id=? THEN 1 ELSE 0 END as is_owner '
         'FROM courses c '
         'LEFT JOIN categories cat ON c.category_id=cat.id '
-        'LEFT JOIN course_teachers ct ON ct.course_id=c.id AND ct.teacher_id=? AND ct.status="active" '
-        'WHERE c.instructor_id=? OR ct.id IS NOT NULL '
-        'GROUP BY c.id '
+        'WHERE c.instructor_id=? OR EXISTS ('
+        '  SELECT 1 FROM course_teachers ct WHERE ct.course_id=c.id AND ct.teacher_id=? AND ct.status=\'active\''
+        ') '
         'ORDER BY c.created_at DESC',
         (session['user_id'], session['user_id'], session['user_id'])
     ).fetchall()
@@ -520,33 +697,115 @@ def tai_khoan():
         'AND datetime(a.reviewed_at) > datetime(COALESCE((SELECT last_seen_at FROM teacher_application_read_states WHERE user_id=?), "1970-01-01T00:00:00"))',
         (session['user_id'], session['user_id'])
     ).fetchone()['n']
+    ensure_learning_ecosystem_tables(conn)
+    for ec in enrolled_courses:
+        sync_enrollment_progress(conn, session['user_id'], ec['id'])
+    conn.commit()
+    enrolled_courses = conn.execute(
+        'SELECT c.*, u.name as instructor_name, e.progress, e.enrolled_at, '
+        'COALESCE('
+        '  (SELECT l.id FROM lessons l WHERE l.course_id=c.id '
+        '   AND l.id NOT IN (SELECT lp.lesson_id FROM lesson_progress lp WHERE lp.user_id=?) '
+        '   ORDER BY l.order_num ASC LIMIT 1), '
+        '  (SELECT l.id FROM lessons l WHERE l.course_id=c.id ORDER BY l.order_num ASC LIMIT 1)'
+        ') as first_lesson_id '
+        'FROM enrollments e JOIN courses c ON e.course_id=c.id '
+        'LEFT JOIN users u ON c.instructor_id=u.id '
+        'WHERE e.user_id=? ORDER BY e.enrolled_at DESC',
+        (session['user_id'], session['user_id'])
+    ).fetchall()
+    home_study = get_home_study_dashboard(conn, session['user_id'])
+    leaderboard_preview = get_leaderboard(conn, sort_by='total_score', limit=5)
+    course_review_map = get_user_course_review_map(conn, session['user_id'])
+    warning_history = get_user_warning_history(conn, session['user_id'])
     conn.close()
     ai_profile = generate_ai_personalization(session['user_id'])
     return render_template('tai-khoan-cua-toi.html', user=user,
                            enrolled_courses=enrolled_courses, created_courses=created_courses,
                            wallet_txns=wallet_txns, categories=categories,
                            ai_profile=ai_profile, recruit_overview=recruit_overview,
-                           app_update_count=app_update_count)
+                           app_update_count=app_update_count,
+                           home_study=home_study,
+                           leaderboard_preview=leaderboard_preview,
+                           course_review_map=course_review_map,
+                           warning_history=warning_history)
 
 
 @app.route('/api/ai/personalization')
 @login_required
 def api_ai_personalization():
-    # Route realtime cho frontend tab AI (JS gọi định kỳ/manual refresh).
-    profile = generate_ai_personalization(session['user_id'])
+    # Route realtime cho frontend tab AI (hỗ trợ ?mode=auto|internal|gemini).
+    mode = (request.args.get('mode') or '').strip().lower() or None
+    if mode not in (None, 'auto', 'internal', 'gemini', 'claude'):
+        mode = None
+    profile = generate_ai_personalization(session['user_id'], mode_override=mode)
     return jsonify({'success': True, 'data': profile})
+
+
+@app.route('/api/ai/compare')
+@login_required
+def api_ai_compare():
+    """So sánh trực tiếp kết quả phản hồi giữa AI nội bộ và Google Gemini."""
+    data = ai_compare_engines(user_id=session['user_id'], get_db=get_db, logger=app.logger)
+    return jsonify({'success': True, 'data': data})
+
+def _apply_user_profile_update(user_id, data):
+    """Logic dùng chung cho Web (/update-profile) và Mobile (/api/mobile/auth/profile)."""
+    name = (data.get('name') or '').strip()
+    email = (data.get('email') or '').strip().lower()
+    phone = (data.get('phone') or '').strip()
+    bio = (data.get('bio') or '').strip()
+
+    if len(name) < 2:
+        return {'success': False, 'message': 'Họ và tên phải có ít nhất 2 ký tự.'}, 400
+    if not email or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
+        return {'success': False, 'message': 'Địa chỉ email không hợp lệ.'}, 400
+    if phone and not re.match(r'^[0-9+\-\s()]{8,20}$', phone):
+        return {'success': False, 'message': 'Số điện thoại không hợp lệ (8–20 chữ số).'}, 400
+
+    conn = get_db()
+    ensure_user_profile_columns(conn)
+    dup = conn.execute(
+        'SELECT id FROM users WHERE LOWER(email)=LOWER(?) AND id!=?',
+        (email, user_id),
+    ).fetchone()
+    if dup:
+        conn.close()
+        return {'success': False, 'message': 'Email này đã được tài khoản khác sử dụng.'}, 409
+
+    conn.execute(
+        'UPDATE users SET name=?, email=?, phone=?, bio=? WHERE id=?',
+        (name, email, phone, bio, user_id),
+    )
+    conn.commit()
+    conn.close()
+
+    session['user_name'] = name
+    session['user_email'] = email
+    return {
+        'success': True,
+        'message': 'Cập nhật thông tin cá nhân thành công!',
+        'data': {'name': name, 'email': email, 'phone': phone, 'bio': bio},
+    }, 200
+
 
 @app.route('/update-profile', methods=['POST'])
 @login_required
 def update_profile():
-    name = request.form.get('name','').strip()
-    if not name:
-        return jsonify({'success': False, 'message': 'Tên không được để trống.'})
-    conn = get_db()
-    conn.execute('UPDATE users SET name=? WHERE id=?', (name, session['user_id']))
-    conn.commit(); conn.close()
-    session['user_name'] = name
-    return jsonify({'success': True, 'message': 'Cập nhật thành công!'})
+    payload = request.get_json(silent=True)
+    data = payload if isinstance(payload, dict) else request.form
+    res, code = _apply_user_profile_update(session['user_id'], data)
+    return jsonify(res), code
+
+
+@app.route('/api/mobile/auth/profile', methods=['POST'])
+@login_required
+def api_mobile_update_profile():
+    payload = request.get_json(silent=True) or request.form
+    res, code = _apply_user_profile_update(session['user_id'], payload)
+    if not res.get('success'):
+        return api_error(res.get('message', 'Cập nhật thất bại.'), code)
+    return api_ok(res['data'], res['message'])
 
 @app.route('/enroll/<int:course_id>', methods=['POST'])
 @login_required
@@ -569,8 +828,14 @@ def enroll(course_id):
         conn.execute('UPDATE users SET wallet_balance=wallet_balance-? WHERE id=?', (price, session['user_id']))
         conn.execute('INSERT INTO wallet_transactions (user_id,type,amount,description) VALUES (?,?,?,?)',
                      (session['user_id'], 'purchase', price, f'Mua khóa học: {course["title"]}'))
+    ensure_learning_ecosystem_tables(conn)
     conn.execute('INSERT INTO enrollments (user_id,course_id) VALUES (?,?)', (session['user_id'], course_id))
     conn.execute('UPDATE courses SET total_students=total_students+1 WHERE id=?', (course_id,))
+    conn.execute(
+        "UPDATE course_review_requests SET status='re_enrolled' WHERE user_id=? AND course_id=? AND status='rejected'",
+        (session['user_id'], course_id),
+    )
+    touch_user_activity(conn, session['user_id'], reset_warnings=False)
     conn.commit()
     first_lesson = conn.execute(
         'SELECT id FROM lessons WHERE course_id=? ORDER BY order_num, id LIMIT 1', (course_id,)
@@ -668,6 +933,7 @@ def wallet_withdraw():
 @login_required
 def xem_bai_hoc(lesson_id):
     conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
     lesson = conn.execute(
         'SELECT l.*, c.title as course_title, c.id as course_id, c.instructor_id '
         'FROM lessons l JOIN courses c ON l.course_id=c.id WHERE l.id=?',
@@ -679,6 +945,10 @@ def xem_bai_hoc(lesson_id):
     is_enrolled = conn.execute('SELECT id FROM enrollments WHERE user_id=? AND course_id=?',
                                (session['user_id'], lesson['course_id'])).fetchone()
     is_instructor = lesson['instructor_id'] == session['user_id']
+    # Nếu môn học bị hủy kết quả sau 3 lần nhắc -> chuyển sang trang gửi xem xét cho giảng viên
+    if not is_instructor and get_course_lock_for_user(conn, session['user_id'], lesson['course_id']):
+        conn.close()
+        return redirect(url_for('xem_xet_mon_hoc', course_id=lesson['course_id']))
     # Cho phép xem bài học miễn phí (is_free) mà không cần đăng ký
     if not is_enrolled and not is_instructor and not lesson['is_free']:
         conn.close(); flash('Vui lòng đăng ký khóa học để xem bài học này.', 'warning'); return redirect(url_for('tat_ca_khoa_hoc'))
@@ -696,11 +966,19 @@ def xem_bai_hoc(lesson_id):
         completed_lessons = [r['lesson_id'] for r in rows]
     except Exception:
         completed_lessons = []
+    study_status = get_lesson_study_status(conn, session['user_id'], lesson_id)
+    monitoring = get_user_monitoring_summary(conn, session['user_id'])
+    note_row = conn.execute(
+        'SELECT content FROM lesson_notes WHERE user_id=? AND lesson_id=?',
+        (session['user_id'], lesson_id)
+    ).fetchone()
+    saved_note = note_row['content'] if note_row else ''
     conn.close()
     return render_template('xem-bai-hoc.html', lesson=lesson, materials=materials,
                            exercises=exercises, all_lessons=all_lessons,
                            is_instructor=is_instructor, completed_lessons=completed_lessons,
-                           is_enrolled=bool(is_enrolled))
+                           is_enrolled=bool(is_enrolled),
+                           study_status=study_status, monitoring=monitoring, saved_note=saved_note)
 
 # ── Đánh dấu hoàn thành bài học ─────────────────────────────────────
 @app.route('/mark-lesson-complete', methods=['POST'])
@@ -727,26 +1005,19 @@ def mark_lesson_complete():
         ).fetchone()
         if not is_enrolled and (not is_instructor or is_instructor['instructor_id'] != session['user_id']):
             conn.close(); return jsonify({'success': False, 'message': 'Bạn chưa đăng ký khóa học này.'})
-        # Tạo bảng nếu chưa có
-        conn.execute('''CREATE TABLE IF NOT EXISTS lesson_progress (
-            user_id INTEGER, lesson_id INTEGER,
-            completed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (user_id, lesson_id))''')
+        ensure_learning_ecosystem_tables(conn)
+        is_inst_flag = bool(is_instructor and is_instructor['instructor_id'] == session['user_id'])
+        if not is_inst_flag and get_course_lock_for_user(conn, session['user_id'], lesson['course_id']):
+            conn.close()
+            return jsonify({'success': False, 'error_code': 'COURSE_RESULT_CANCELLED', 'message': 'Kết quả môn học này đã bị hủy sau 3 lần nhắc. Vui lòng gửi lý do xem xét cho giảng viên trước khi học lại.'}), 403
         conn.execute('INSERT OR IGNORE INTO lesson_progress (user_id, lesson_id) VALUES (?,?)',
                      (session['user_id'], lesson_id))
+        pct = sync_enrollment_progress(conn, session['user_id'], lesson['course_id'])
+        touch_user_activity(conn, session['user_id'], reset_warnings=True, recovery_source='hoàn thành bài học')
+        rank_info = compute_user_xp_and_rank(conn, session['user_id'])
         conn.commit()
-        # Tính % tiến độ
-        total   = conn.execute('SELECT COUNT(*) as n FROM lessons WHERE course_id=?',
-                               (lesson['course_id'],)).fetchone()['n']
-        done    = conn.execute(
-            'SELECT COUNT(*) as n FROM lesson_progress lp '
-            'JOIN lessons l ON lp.lesson_id=l.id '
-            'WHERE lp.user_id=? AND l.course_id=?',
-            (session['user_id'], lesson['course_id'])
-        ).fetchone()['n']
-        pct = round((done / total) * 100) if total else 0
         conn.close()
-        return jsonify({'success': True, 'message': 'Đã đánh dấu hoàn thành!', 'progress_pct': pct})
+        return jsonify({'success': True, 'message': 'Đã đánh dấu hoàn thành!', 'progress_pct': pct, 'rank_info': rank_info})
     except Exception as e:
         conn.close(); return jsonify({'success': False, 'message': str(e)})
 
@@ -790,6 +1061,30 @@ def submit_lesson_quiz():
         is_instructor = lesson['instructor_id'] == session['user_id']
         if not is_enrolled and not is_instructor and not lesson['is_free']:
             conn.close(); return jsonify({'success': False, 'message': 'Bạn không có quyền nộp bài tập này.'})
+
+        ensure_learning_ecosystem_tables(conn)
+        if not is_instructor and get_course_lock_for_user(conn, session['user_id'], lesson['course_id']):
+            conn.close()
+            return jsonify({'success': False, 'error_code': 'COURSE_RESULT_CANCELLED', 'message': 'Kết quả môn học này đã bị hủy sau 3 lần nhắc. Vui lòng gửi lý do xem xét cho giảng viên trước khi làm bài.'}), 403
+        study_status = get_lesson_study_status(conn, session['user_id'], lesson_id)
+        if not is_instructor and study_status and not study_status['can_take_quiz']:
+            record_monitoring_event(
+                conn,
+                session['user_id'],
+                'study_gate_blocked',
+                lesson_id=lesson_id,
+                course_id=lesson['course_id'],
+                details='Cố gắng nộp bài tập khi chưa xem hết tài liệu và video bài giảng',
+            )
+            conn.close()
+            return jsonify({
+                'success': False,
+                'error_code': 'STUDY_PREREQUISITE_NOT_MET',
+                'message': 'Bạn cần xem tài liệu và video bài giảng trước khi làm bài tập.',
+                'study_status': study_status,
+            }), 403
+
+        elapsed_seconds = request.form.get('elapsed_seconds', type=int)
 
         exercises = conn.execute(
             'SELECT id, question, correct_answer, option_a, option_b, option_c, option_d, explanation '
@@ -881,6 +1176,17 @@ def submit_lesson_quiz():
             ).fetchone()
             after_done = int(after_row['n'] or 0)
             auto_marked_complete = after_done > before_done
+        sync_enrollment_progress(conn, session['user_id'], lesson['course_id'])
+        touch_user_activity(conn, session['user_id'], reset_warnings=True, recovery_source='hoàn thành bài kiểm tra')
+        if elapsed_seconds is not None and elapsed_seconds < 3 and total_questions >= 2:
+            record_monitoring_event(
+                conn,
+                session['user_id'],
+                'rapid_submit',
+                lesson_id=lesson_id,
+                course_id=lesson['course_id'],
+                details=f'Nộp {total_questions} câu chỉ trong {elapsed_seconds}s',
+            )
         conn.commit()
 
         lesson_stats = conn.execute(
@@ -1014,6 +1320,9 @@ def submit_lesson_quiz():
                 'progress': progress_items
             })
 
+        rank_info = compute_user_xp_and_rank(conn, session['user_id'])
+        evaluation = compute_user_evaluation(conn, session['user_id'])
+        conn.commit()
         conn.close()
         return jsonify({
             'success': True,
@@ -1031,7 +1340,9 @@ def submit_lesson_quiz():
                 'history_points': history_points,
                 'study_plan_3d': study_plan_3d,
                 'auto_marked_complete': auto_marked_complete,
-                'study_plan_history': study_plan_history
+                'study_plan_history': study_plan_history,
+                'rank_info': rank_info,
+                'evaluation': evaluation,
             }
         })
     except Exception as e:
@@ -1170,13 +1481,16 @@ def chinh_sua_khoa_hoc(course_id):
     lessons    = conn.execute('SELECT * FROM lessons WHERE course_id=? ORDER BY order_num', (course_id,)).fetchall()
     course_files = conn.execute('SELECT * FROM course_files WHERE course_id=? ORDER BY id DESC', (course_id,)).fetchall()
     categories = conn.execute('SELECT * FROM categories ORDER BY name').fetchall()
+    ensure_learning_ecosystem_tables(conn)
+    review_requests = get_review_requests_for_manager(conn, course_id=course_id)
     conn.close()
     return render_template(
         'chinh-sua-khoa-hoc.html',
         course=course,
         lessons=lessons,
         categories=categories,
-        course_files=course_files
+        course_files=course_files,
+        review_requests=review_requests,
     )
 
 # ── Cập nhật thông tin khóa học (instructor) ────────────────────────
@@ -1503,18 +1817,31 @@ def course_teacher_center(course_id):
         'SELECT * FROM teacher_job_posts WHERE course_id=? ORDER BY created_at DESC',
         (course_id,)
     ).fetchall()
-    applications = conn.execute(
-        'SELECT a.*, u.name as applicant_name, u.email as applicant_email, j.title as job_title, '
-        'GROUP_CONCAT(taa.file_type || ":" || taa.public_url, "||") as attachment_refs '
+    raw_apps = conn.execute(
+        'SELECT a.*, u.name as applicant_name, u.email as applicant_email, j.title as job_title '
         'FROM teacher_applications a '
         'JOIN users u ON u.id=a.applicant_id '
         'JOIN teacher_job_posts j ON j.id=a.job_post_id '
-        'LEFT JOIN teacher_application_attachments taa ON taa.application_id=a.id '
         'WHERE j.course_id=? '
-        'GROUP BY a.id '
         'ORDER BY a.created_at DESC',
         (course_id,)
     ).fetchall()
+    att_rows = conn.execute(
+        'SELECT taa.application_id, taa.file_type, taa.public_url '
+        'FROM teacher_application_attachments taa '
+        'JOIN teacher_applications a ON a.id=taa.application_id '
+        'JOIN teacher_job_posts j ON j.id=a.job_post_id '
+        'WHERE j.course_id=?',
+        (course_id,)
+    ).fetchall()
+    att_map = {}
+    for ar in att_rows:
+        att_map.setdefault(ar['application_id'], []).append(f"{ar['file_type']}:{ar['public_url']}")
+    applications = []
+    for r in raw_apps:
+        d = dict(r)
+        d['attachment_refs'] = '||'.join(att_map.get(r['id'], []))
+        applications.append(d)
     users = conn.execute(
         'SELECT id, name, email FROM users WHERE is_admin=0 AND id != ? ORDER BY name',
         (session['user_id'],)
@@ -1892,13 +2219,20 @@ def api_mobile_login():
     email = request.form.get('email', '').strip()
     password = request.form.get('password', '')
     conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
     user = conn.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
-    conn.close()
     if not user or not check_password_hash(user['password'], password):
+        conn.close()
         return api_error('Email hoặc mật khẩu không đúng.', 'INVALID_CREDENTIALS', 401)
+    if not user['is_admin'] and user['is_blocked']:
+        reason = user['blocked_reason'] or 'Tài khoản đã bị AI tự động khóa do không hoạt động sau 3 lần thông báo.'
+        conn.close()
+        return api_error(reason, 'USER_BLOCKED', 403)
+    conn.close()
     session['user_id'] = user['id']
     session['user_name'] = user['name']
-    return api_ok({'user': {'id': user['id'], 'name': user['name'], 'email': user['email']}}, 'Đăng nhập thành công.')
+    token = create_mobile_token(user['id'])
+    return api_ok({'user': {'id': user['id'], 'name': user['name'], 'email': user['email'], 'student_rank': user['student_rank']}, 'token': token}, 'Đăng nhập thành công.')
 
 
 @app.route('/api/mobile/auth/register', methods=['POST'])
@@ -1918,7 +2252,8 @@ def api_mobile_register():
     conn.close()
     session['user_id'] = user['id']
     session['user_name'] = user['name']
-    return api_ok({'user': {'id': user['id'], 'name': user['name'], 'email': user['email']}}, 'Đăng ký thành công.')
+    token = create_mobile_token(user['id'])
+    return api_ok({'user': {'id': user['id'], 'name': user['name'], 'email': user['email']}, 'token': token}, 'Đăng ký thành công.')
 
 
 @app.route('/api/mobile/auth/me')
@@ -1942,28 +2277,86 @@ def api_mobile_logout():
 @app.route('/api/mobile/courses')
 @login_required
 def api_mobile_courses():
+    sort = request.args.get('sort', 'priority')
     conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    order_sql = ' ORDER BY c.id DESC'
+    if sort == 'priority':
+        order_sql = ' ORDER BY (COALESCE(c.interest_count,0)*25 + c.total_students + c.rating*120) DESC, c.id DESC'
+    elif sort == 'popular':
+        order_sql = ' ORDER BY c.total_students DESC, c.rating DESC'
+    elif sort == 'interest':
+        order_sql = ' ORDER BY COALESCE(c.interest_count,0) DESC, c.total_students DESC'
+    elif sort == 'rating':
+        order_sql = ' ORDER BY c.rating DESC, c.total_students DESC'
+
     rows = conn.execute(
-        'SELECT c.*, u.name as instructor_name FROM courses c LEFT JOIN users u ON c.instructor_id=u.id ORDER BY c.id DESC'
+        'SELECT c.*, u.name as instructor_name, cat.name as category_name '
+        'FROM courses c LEFT JOIN users u ON c.instructor_id=u.id '
+        'LEFT JOIN categories cat ON c.category_id=cat.id '
+        'WHERE COALESCE(c.is_locked, 0)=0' + order_sql
     ).fetchall()
+    enrolls = {
+        r['course_id']: int(r['progress'] or 0)
+        for r in conn.execute('SELECT course_id, progress FROM enrollments WHERE user_id=?', (session['user_id'],)).fetchall()
+    }
+    bookmarks = {
+        r['course_id']
+        for r in conn.execute("SELECT course_id FROM course_interests WHERE user_id=? AND interest_type='bookmark'", (session['user_id'],)).fetchall()
+    }
+    prereq_rows = conn.execute(
+        'SELECT cp.course_id, cp.prerequisite_course_id, cp.is_mandatory, pc.title as prereq_title '
+        'FROM course_prerequisites cp JOIN courses pc ON cp.prerequisite_course_id=pc.id'
+    ).fetchall()
+    prereq_map = {}
+    for pr in prereq_rows:
+        prereq_map.setdefault(pr['course_id'], []).append(dict(pr))
+
+    review_map = get_user_course_review_map(conn, session['user_id'])
+    courses_out = []
+    for r in rows:
+        d = dict(r)
+        cid = d['id']
+        d['is_enrolled'] = cid in enrolls
+        d['progress'] = enrolls.get(cid, 0)
+        d['is_bookmarked'] = cid in bookmarks
+        d['prerequisites'] = prereq_map.get(cid, [])
+        d['review_request'] = review_map.get(cid)
+        courses_out.append(d)
     conn.close()
-    return api_ok({'courses': [dict(r) for r in rows]})
+    return api_ok({'courses': courses_out})
 
 
 @app.route('/api/mobile/courses/<int:course_id>')
 @login_required
 def api_mobile_course_detail(course_id):
     conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
     course = conn.execute(
-        'SELECT c.*, u.name as instructor_name FROM courses c LEFT JOIN users u ON c.instructor_id=u.id WHERE c.id=?',
+        'SELECT c.*, u.name as instructor_name, cat.name as category_name '
+        'FROM courses c LEFT JOIN users u ON c.instructor_id=u.id '
+        'LEFT JOIN categories cat ON c.category_id=cat.id WHERE c.id=?',
         (course_id,)
     ).fetchone()
     if not course:
         conn.close()
         return api_error('Khóa học không tồn tại.', 'COURSE_NOT_FOUND', 404)
     lessons = conn.execute('SELECT * FROM lessons WHERE course_id=? ORDER BY order_num', (course_id,)).fetchall()
+    enr = conn.execute('SELECT progress FROM enrollments WHERE user_id=? AND course_id=?', (session['user_id'], course_id)).fetchone()
+    bm = conn.execute("SELECT id FROM course_interests WHERE user_id=? AND course_id=? AND interest_type='bookmark'", (session['user_id'], course_id)).fetchone()
+    prereqs = conn.execute(
+        'SELECT cp.prerequisite_course_id, cp.is_mandatory, pc.title as prereq_title '
+        'FROM course_prerequisites cp JOIN courses pc ON cp.prerequisite_course_id=pc.id WHERE cp.course_id=?',
+        (course_id,)
+    ).fetchall()
+    c_dict = dict(course)
+    c_dict['is_enrolled'] = bool(enr)
+    c_dict['progress'] = int(enr['progress'] or 0) if enr else 0
+    c_dict['is_bookmarked'] = bool(bm)
+    c_dict['prerequisites'] = [dict(p) for p in prereqs]
+    c_dict['review_request'] = get_user_course_review_map(conn, session['user_id']).get(course_id)
     conn.close()
-    return api_ok({'course': dict(course), 'lessons': [dict(l) for l in lessons]})
+    return api_ok({'course': c_dict, 'lessons': [dict(l) for l in lessons]})
 
 
 @app.route('/api/mobile/courses/<int:course_id>/enroll', methods=['POST'])
@@ -1991,8 +2384,14 @@ def api_mobile_enroll(course_id):
             'INSERT INTO wallet_transactions (user_id,type,amount,description) VALUES (?,?,?,?)',
             (session['user_id'], 'purchase', price, f'Mua khóa học: {course["title"]}')
         )
+    ensure_learning_ecosystem_tables(conn)
     conn.execute('INSERT INTO enrollments (user_id,course_id) VALUES (?,?)', (session['user_id'], course_id))
     conn.execute('UPDATE courses SET total_students=total_students+1 WHERE id=?', (course_id,))
+    conn.execute(
+        "UPDATE course_review_requests SET status='re_enrolled' WHERE user_id=? AND course_id=? AND status='rejected'",
+        (session['user_id'], course_id),
+    )
+    touch_user_activity(conn, session['user_id'], reset_warnings=False)
     conn.commit()
     first_lesson = conn.execute('SELECT id FROM lessons WHERE course_id=? ORDER BY order_num, id LIMIT 1', (course_id,)).fetchone()
     conn.close()
@@ -2017,15 +2416,36 @@ def api_mobile_lesson_detail(lesson_id):
     if not is_enrolled and int(lesson['instructor_id']) != int(session['user_id']) and not lesson['is_free']:
         conn.close()
         return api_error('Bạn không có quyền xem bài học này.', 'FORBIDDEN', 403)
+    ensure_learning_ecosystem_tables(conn)
+    if int(lesson['instructor_id']) != int(session['user_id']):
+        lock_req = get_course_lock_for_user(conn, session['user_id'], lesson['course_id'])
+        if lock_req:
+            conn.close()
+            return api_error(
+                'Kết quả môn học này đã bị hủy sau 3 lần nhắc. Vui lòng gửi lý do xem xét cho giảng viên trước khi học lại.',
+                'COURSE_RESULT_CANCELLED',
+                403,
+            )
     materials = conn.execute('SELECT * FROM lesson_materials WHERE lesson_id=? ORDER BY order_num', (lesson_id,)).fetchall()
     exercises = conn.execute('SELECT * FROM lesson_exercises WHERE lesson_id=? ORDER BY order_num', (lesson_id,)).fetchall()
     all_lessons = conn.execute('SELECT * FROM lessons WHERE course_id=? ORDER BY order_num', (lesson['course_id'],)).fetchall()
+    study_status = get_lesson_study_status(conn, session['user_id'], lesson_id)
+    monitoring = get_user_monitoring_summary(conn, session['user_id'])
+    note_row = conn.execute('SELECT content FROM lesson_notes WHERE user_id=? AND lesson_id=?', (session['user_id'], lesson_id)).fetchone()
+    done_rows = conn.execute(
+        'SELECT lp.lesson_id FROM lesson_progress lp JOIN lessons l ON lp.lesson_id=l.id WHERE lp.user_id=? AND l.course_id=?',
+        (session['user_id'], lesson['course_id'])
+    ).fetchall()
     conn.close()
     return api_ok({
         'lesson': dict(lesson),
         'materials': [dict(m) for m in materials],
         'exercises': [dict(e) for e in exercises],
-        'all_lessons': [dict(l) for l in all_lessons]
+        'all_lessons': [dict(l) for l in all_lessons],
+        'study_status': study_status,
+        'monitoring': monitoring,
+        'saved_note': note_row['content'] if note_row else '',
+        'completed_lesson_ids': [r['lesson_id'] for r in done_rows],
     })
 
 
@@ -2130,13 +2550,20 @@ def admin_dashboard():
         'FROM courses c LEFT JOIN categories cat ON c.category_id=cat.id '
         'LEFT JOIN users u ON c.instructor_id=u.id ORDER BY c.total_students DESC LIMIT 5'
     ).fetchall()
-    monthly = conn.execute(
-        "SELECT strftime('%Y-%m',enrolled_at) as month, COUNT(*) as count "
-        "FROM enrollments GROUP BY month ORDER BY month DESC LIMIT 6"
-    ).fetchall()
+    enroll_dates = conn.execute('SELECT enrolled_at FROM enrollments').fetchall()
+    month_counts = {}
+    for ed in enroll_dates:
+        raw_dt = str(ed['enrolled_at'] or '')
+        if len(raw_dt) >= 7:
+            ym = raw_dt[:7]
+            month_counts[ym] = month_counts.get(ym, 0) + 1
+    monthly = [
+        {'month': m, 'count': month_counts[m]}
+        for m in sorted(month_counts.keys())[-6:]
+    ]
     conn.close()
     return render_template('admin/dashboard.html', stats=stats, recent_enrolls=recent_enrolls,
-                           top_courses=top_courses, monthly=list(reversed(monthly)))
+                           top_courses=top_courses, monthly=monthly)
 
 @app.route('/admin/courses')
 @admin_required
@@ -2150,7 +2577,7 @@ def admin_courses():
                'LEFT JOIN users u ON c.instructor_id=u.id WHERE 1=1')
     params  = []
     if q: base += ' AND c.title LIKE ?'; params.append(f'%{q}%')
-    total   = conn.execute(f'SELECT COUNT(*) FROM ({base})', params).fetchone()[0]
+    total   = conn.execute(f'SELECT COUNT(*) FROM ({base}) AS sub_cnt', params).fetchone()[0]
     courses = conn.execute(base+f' ORDER BY c.id DESC LIMIT {per_page} OFFSET {(page-1)*per_page}', params).fetchall()
     categories  = conn.execute('SELECT * FROM categories').fetchall()
     instructors = conn.execute('SELECT id,name FROM users WHERE is_admin=0').fetchall()
@@ -2243,12 +2670,26 @@ def admin_users():
     page    = int(request.args.get('page',1))
     per_page = 12
     conn    = get_db()
-    base    = 'SELECT u.*, COUNT(e.id) as enroll_count FROM users u LEFT JOIN enrollments e ON u.id=e.user_id WHERE u.is_admin=0'
+    ensure_learning_ecosystem_tables(conn)
+    base    = (
+        'SELECT u.*, (SELECT COUNT(*) FROM enrollments e WHERE e.user_id=u.id) as enroll_count '
+        'FROM users u WHERE u.is_admin=0'
+    )
     params  = []
     if q: base += ' AND (u.name LIKE ? OR u.email LIKE ?)'; params.extend([f'%{q}%',f'%{q}%'])
-    base   += ' GROUP BY u.id'
-    total   = conn.execute(f'SELECT COUNT(*) FROM ({base})',params).fetchone()[0]
-    users   = conn.execute(base+f' ORDER BY u.id DESC LIMIT {per_page} OFFSET {(page-1)*per_page}',params).fetchall()
+    total   = conn.execute(f'SELECT COUNT(*) FROM ({base}) AS sub_cnt',params).fetchone()[0]
+    raw_users = conn.execute(base+f' ORDER BY u.id DESC LIMIT {per_page} OFFSET {(page-1)*per_page}',params).fetchall()
+    users = []
+    for u in raw_users:
+        ud = dict(u)
+        ev = compute_user_evaluation(conn, u['id'])
+        ri = compute_user_xp_and_rank(conn, u['id'])
+        ud['reliability_score'] = ev['reliability_score']
+        ud['quality_score'] = ev['quality_score']
+        ud['rank_meta'] = ri['current_rank'] if ri else {'name': 'Đồng', 'badge': '🥉'}
+        ud['xp'] = ri['xp'] if ri else 0
+        users.append(ud)
+    conn.commit()
     conn.close()
     return render_template('admin/users.html', users=users, total=total, page=page,
                            total_pages=(total+per_page-1)//per_page, q=q)
@@ -2257,10 +2698,17 @@ def admin_users():
 @admin_required
 def admin_get_user(uid):
     conn = get_db()
-    user   = conn.execute('SELECT id,name,email,created_at FROM users WHERE id=?',(uid,)).fetchone()
+    ensure_learning_ecosystem_tables(conn)
+    user   = conn.execute('SELECT id,name,email,student_rank,rank_points,reliability_score,quality_score,is_blocked,blocked_reason,inactivity_warnings,created_at FROM users WHERE id=?',(uid,)).fetchone()
+    if not user:
+        conn.close()
+        return jsonify({'error':'Not found'}),404
     enrolls= conn.execute('SELECT c.title,e.enrolled_at,e.progress FROM enrollments e JOIN courses c ON e.course_id=c.id WHERE e.user_id=?',(uid,)).fetchall()
+    eval_data = compute_user_evaluation(conn, uid)
+    mon_data = get_user_monitoring_summary(conn, uid)
+    conn.commit()
     conn.close()
-    return jsonify({'user':dict(user),'enrollments':[dict(e) for e in enrolls]}) if user else (jsonify({'error':'Not found'}),404)
+    return jsonify({'user':dict(user),'enrollments':[dict(e) for e in enrolls],'evaluation':eval_data,'monitoring':mon_data})
 
 @app.route('/admin/users/delete/<int:uid>', methods=['POST'])
 @admin_required
@@ -2279,8 +2727,7 @@ def admin_contacts():
     per_page = 15
     conn    = get_db()
     total   = conn.execute('SELECT COUNT(*) FROM contacts').fetchone()[0]
-    contacts= conn.execute('SELECT * FROM contacts ORDER BY created_at DESC LIMIT ? OFFSET ?',
-                           (per_page,(page-1)*per_page)).fetchall()
+    contacts= conn.execute(f'SELECT * FROM contacts ORDER BY created_at DESC LIMIT {per_page} OFFSET {(page-1)*per_page}').fetchall()
     conn.close()
     return render_template('admin/contacts.html', contacts=contacts, total=total,
                            page=page, total_pages=(total+per_page-1)//per_page)
@@ -2297,7 +2744,10 @@ def admin_delete_contact(cid):
 @admin_required
 def admin_categories():
     conn = get_db()
-    cats = conn.execute('SELECT cat.*, COUNT(c.id) as course_count FROM categories cat LEFT JOIN courses c ON cat.id=c.category_id GROUP BY cat.id ORDER BY cat.id').fetchall()
+    cats = conn.execute(
+        'SELECT cat.*, (SELECT COUNT(*) FROM courses c WHERE c.category_id=cat.id) as course_count '
+        'FROM categories cat ORDER BY cat.id'
+    ).fetchall()
     conn.close()
     return render_template('admin/categories.html', categories=cats)
 
@@ -2449,14 +2899,13 @@ def admin_withdrawals():
     except: pass
     total    = conn.execute("SELECT COUNT(*) FROM wallet_transactions WHERE type='withdraw'").fetchone()[0]
     requests = conn.execute(
-        '''SELECT wt.*, u.name as user_name, u.email as user_email,
+        f'''SELECT wt.*, u.name as user_name, u.email as user_email,
                   u.bank_name, u.bank_account, u.bank_holder
            FROM wallet_transactions wt
            JOIN users u ON wt.user_id=u.id
            WHERE wt.type='withdraw'
            ORDER BY wt.created_at DESC
-           LIMIT ? OFFSET ?''',
-        (per_page, (page-1)*per_page)
+           LIMIT {per_page} OFFSET {(page-1)*per_page}'''
     ).fetchall()
     conn.close()
     return render_template('admin/withdrawals.html', requests=requests, total=total,
@@ -2518,10 +2967,9 @@ def admin_delete_requests():
     per_page = 15
     total    = conn.execute('SELECT COUNT(*) FROM delete_requests').fetchone()[0]
     requests = conn.execute(
-        '''SELECT dr.*, u.name as user_name, u.email as user_email
+        f'''SELECT dr.*, u.name as user_name, u.email as user_email
            FROM delete_requests dr JOIN users u ON dr.user_id=u.id
-           ORDER BY dr.created_at DESC LIMIT ? OFFSET ?''',
-        (per_page, (page-1)*per_page)
+           ORDER BY dr.created_at DESC LIMIT {per_page} OFFSET {(page-1)*per_page}'''
     ).fetchall()
     conn.close()
     return render_template('admin/delete_requests.html', requests=requests, total=total,
@@ -2589,9 +3037,9 @@ def admin_deposits():
     params = []
     if status_filter:
         base += ' AND dp.status=?'; params.append(status_filter)
-    total    = conn.execute(f'SELECT COUNT(*) FROM ({base})', params).fetchone()[0]
-    deposits = conn.execute(base + ' ORDER BY dp.created_at DESC LIMIT ? OFFSET ?',
-                            params + [per_page, (page-1)*per_page]).fetchall()
+    total    = conn.execute(f'SELECT COUNT(*) FROM ({base}) AS sub_cnt', params).fetchone()[0]
+    deposits = conn.execute(base + f' ORDER BY dp.created_at DESC LIMIT {per_page} OFFSET {(page-1)*per_page}',
+                            params).fetchall()
     conn.close()
     return render_template('admin/deposit.html', deposits=deposits, total=total,
                            page=page, total_pages=(total+per_page-1)//per_page,
@@ -2687,9 +3135,801 @@ def admin_add_balance(uid):
                     'message': f'Đã cộng {amount:,.0f}₫ vào tài khoản {user["name"]}!',
                     'new_balance': new_balance})
 
+
+# =============================================================================
+# LEARNING ECOSYSTEM ROUTES (Nâng hạng, Bảng xếp hạng, Đánh giá, Giám sát, Về nhà)
+# =============================================================================
+
+@app.route('/bang-xep-hang')
+def bang_xep_hang():
+    sort_by = request.args.get('sort', 'total_score')
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    board = get_leaderboard(conn, sort_by=sort_by, limit=50)
+    current_user = get_current_user()
+    my_entry = next((item for item in board if current_user and item['user_id'] == current_user['id']), None)
+    conn.close()
+    return render_template('bang-xep-hang.html', leaderboard=board, sort_by=sort_by, my_entry=my_entry)
+
+
+@app.route('/api/leaderboard')
+def api_leaderboard():
+    sort_by = request.args.get('sort', 'total_score')
+    limit = min(100, max(5, request.args.get('limit', 50, type=int)))
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    board = get_leaderboard(conn, sort_by=sort_by, limit=limit)
+    conn.close()
+    return jsonify({'success': True, 'data': {'leaderboard': board, 'sort_by': sort_by}})
+
+
+@app.route('/api/mobile/leaderboard')
+@login_required
+def api_mobile_leaderboard():
+    sort_by = request.args.get('sort', 'total_score')
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    board = get_leaderboard(conn, sort_by=sort_by, limit=30)
+    conn.close()
+    return api_ok({'leaderboard': board, 'sort_by': sort_by})
+
+
+@app.route('/api/student/rank')
+@login_required
+def api_student_rank():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    info = compute_user_xp_and_rank(conn, session['user_id'])
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'data': info})
+
+
+@app.route('/api/student/upgrade-rank', methods=['POST'])
+@login_required
+def api_student_upgrade_rank():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    res = upgrade_student_rank(conn, session['user_id'])
+    conn.close()
+    return jsonify(res)
+
+
+@app.route('/api/mobile/student/upgrade-rank', methods=['POST'])
+@login_required
+def api_mobile_student_upgrade_rank():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    res = upgrade_student_rank(conn, session['user_id'])
+    conn.close()
+    if not res.get('success'):
+        return api_error(res.get('message', 'Chưa đủ điều kiện nâng hạng.'), 'RANK_UPGRADE_NOT_ELIGIBLE', 400)
+    return api_ok(res.get('rank_info'), res.get('message', 'Nâng hạng thành công!'))
+
+
+@app.route('/api/user/evaluation')
+@login_required
+def api_user_evaluation():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    ev = compute_user_evaluation(conn, session['user_id'])
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'data': ev})
+
+
+@app.route('/api/courses/<int:course_id>/interest', methods=['POST'])
+@login_required
+def api_course_interest(course_id):
+    interest_type = (request.form.get('type') or (request.json.get('type') if request.is_json else None) or 'bookmark').strip()
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    course = conn.execute('SELECT id, interest_count FROM courses WHERE id=?', (course_id,)).fetchone()
+    if not course:
+        conn.close()
+        return jsonify({'success': False, 'message': 'Khóa học không tồn tại.'}), 404
+    res = toggle_course_interest(conn, session['user_id'], course_id, interest_type=interest_type)
+    updated = conn.execute('SELECT COALESCE(interest_count,0) as n FROM courses WHERE id=?', (course_id,)).fetchone()
+    conn.close()
+    return jsonify({
+        'success': True,
+        'interested': res['interested'],
+        'interest_count': int(updated['n'] or 0),
+        'message': 'Đã thêm vào danh sách quan tâm!' if res['interested'] else 'Đã bỏ quan tâm khóa học.',
+    })
+
+
+@app.route('/api/programs/select/<int:program_id>', methods=['POST'])
+@login_required
+def api_select_program(program_id):
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    prog = conn.execute('SELECT id, title FROM training_programs WHERE id=?', (program_id,)).fetchone()
+    if not prog:
+        conn.close()
+        return jsonify({'success': False, 'message': 'Không tìm thấy chương trình đào tạo.'}), 404
+    conn.execute('UPDATE users SET active_program_id=? WHERE id=?', (program_id, session['user_id']))
+    touch_user_activity(conn, session['user_id'], reset_warnings=False)
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'message': f'Đã chuyển sang chương trình: {prog["title"]}'})
+
+
+@app.route('/api/lesson/track-study', methods=['POST'])
+@login_required
+def api_track_lesson_study():
+    data = request.get_json(silent=True) or request.form
+    lesson_id = int(data.get('lesson_id') or 0)
+    material_id = data.get('material_id')
+    if material_id is not None and str(material_id).strip() != '':
+        material_id = int(material_id)
+    else:
+        material_id = None
+    video_watched_raw = str(data.get('video_watched', '0')).strip().lower()
+    video_watched = video_watched_raw in ('1', 'true', 'yes', 'on')
+    video_progress_pct = int(data.get('video_progress_pct') or 0)
+    watch_seconds = int(data.get('watch_seconds') or 0)
+    if not lesson_id:
+        return jsonify({'success': False, 'message': 'Thiếu lesson_id.'}), 400
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    les_row = conn.execute(
+        'SELECT l.course_id, c.instructor_id FROM lessons l JOIN courses c ON l.course_id=c.id WHERE l.id=?',
+        (lesson_id,),
+    ).fetchone()
+    if les_row and int(les_row['instructor_id']) != int(session['user_id']) and get_course_lock_for_user(conn, session['user_id'], les_row['course_id']):
+        conn.close()
+        return api_error('Kết quả môn học này đã bị hủy. Vui lòng gửi lý do xem xét cho giảng viên.', 'COURSE_RESULT_CANCELLED', 403)
+    status = record_study_progress(
+        conn,
+        session['user_id'],
+        lesson_id,
+        material_id=material_id,
+        video_watched=video_watched,
+        video_progress_pct=video_progress_pct,
+        watch_seconds=watch_seconds,
+    )
+    conn.close()
+    if not status:
+        return jsonify({'success': False, 'message': 'Bài học không tồn tại.'}), 404
+    return jsonify({'success': True, 'data': status})
+
+
+@app.route('/api/mobile/lessons/<int:lesson_id>/track-study', methods=['POST'])
+@login_required
+def api_mobile_track_study(lesson_id):
+    data = request.get_json(silent=True) or request.form
+    material_id = data.get('material_id')
+    material_id = int(material_id) if material_id is not None and str(material_id).strip() != '' else None
+    video_watched = str(data.get('video_watched', '0')).strip().lower() in ('1', 'true', 'yes', 'on')
+    video_progress_pct = int(data.get('video_progress_pct') or 0)
+    watch_seconds = int(data.get('watch_seconds') or 0)
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    les_row = conn.execute(
+        'SELECT l.course_id, c.instructor_id FROM lessons l JOIN courses c ON l.course_id=c.id WHERE l.id=?',
+        (lesson_id,),
+    ).fetchone()
+    if les_row and int(les_row['instructor_id']) != int(session['user_id']) and get_course_lock_for_user(conn, session['user_id'], les_row['course_id']):
+        conn.close()
+        return api_error('Kết quả môn học này đã bị hủy. Vui lòng gửi lý do xem xét cho giảng viên.', 'COURSE_RESULT_CANCELLED', 403)
+    status = record_study_progress(
+        conn,
+        session['user_id'],
+        lesson_id,
+        material_id=material_id,
+        video_watched=video_watched,
+        video_progress_pct=video_progress_pct,
+        watch_seconds=watch_seconds,
+    )
+    conn.close()
+    if not status:
+        return api_error('Bài học không tồn tại.', 'LESSON_NOT_FOUND', 404)
+    return api_ok({'study_status': status}, 'Đã cập nhật tiến độ xem bài.')
+
+
+@app.route('/api/monitoring/heartbeat', methods=['POST'])
+@login_required
+def api_monitoring_heartbeat():
+    data = request.get_json(silent=True) or request.form
+    lesson_id = data.get('lesson_id')
+    lesson_id = int(lesson_id) if lesson_id else None
+    duration_seconds = int(data.get('duration_seconds') or 20)
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    summary = record_monitoring_event(
+        conn,
+        session['user_id'],
+        'heartbeat',
+        lesson_id=lesson_id,
+        details='Đang học tập tích cực',
+        duration_seconds=min(120, max(5, duration_seconds)),
+    )
+    conn.close()
+    return jsonify({'success': True, 'data': summary})
+
+
+@app.route('/api/monitoring/event', methods=['POST'])
+@login_required
+def api_monitoring_event():
+    data = request.get_json(silent=True) or request.form
+    event_type = (data.get('event_type') or 'tab_switch').strip()
+    lesson_id = data.get('lesson_id')
+    lesson_id = int(lesson_id) if lesson_id else None
+    details = (data.get('details') or '').strip()[:250]
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    summary = record_monitoring_event(
+        conn,
+        session['user_id'],
+        event_type,
+        lesson_id=lesson_id,
+        details=details,
+    )
+    conn.close()
+    return jsonify({'success': True, 'data': summary})
+
+
+@app.route('/api/lesson/<int:lesson_id>/note', methods=['GET', 'POST'])
+@login_required
+def api_lesson_note(lesson_id):
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or request.form
+        content = data.get('content', '')
+        conn.execute(
+            """INSERT INTO lesson_notes (user_id, lesson_id, content, updated_at)
+               VALUES (?,?,?,CURRENT_TIMESTAMP)
+               ON CONFLICT(user_id, lesson_id) DO UPDATE SET content=excluded.content, updated_at=CURRENT_TIMESTAMP""",
+            (session['user_id'], lesson_id, content),
+        )
+        touch_user_activity(conn, session['user_id'], reset_warnings=False)
+        conn.commit()
+        conn.close()
+        return jsonify({'success': True, 'message': 'Đã đồng bộ ghi chú lên tài khoản để xem lại khi về nhà!'})
+    row = conn.execute(
+        'SELECT content, updated_at FROM lesson_notes WHERE user_id=? AND lesson_id=?',
+        (session['user_id'], lesson_id),
+    ).fetchone()
+    conn.close()
+    return jsonify({'success': True, 'data': {'content': row['content'] if row else '', 'updated_at': row['updated_at'] if row else None}})
+
+
+@app.route('/lesson/<int:lesson_id>/download-pack')
+@login_required
+def download_lesson_home_pack(lesson_id):
+    """Tải gói tài liệu & ghi chú bài học để ôn tập offline khi về nhà."""
+    from flask import Response
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    lesson = conn.execute(
+        'SELECT l.*, c.title as course_title FROM lessons l JOIN courses c ON l.course_id=c.id WHERE l.id=?',
+        (lesson_id,),
+    ).fetchone()
+    if not lesson:
+        conn.close()
+        return jsonify({'success': False, 'message': 'Bài học không tồn tại.'}), 404
+    materials = conn.execute('SELECT title, content FROM lesson_materials WHERE lesson_id=? ORDER BY order_num', (lesson_id,)).fetchall()
+    note_row = conn.execute('SELECT content FROM lesson_notes WHERE user_id=? AND lesson_id=?', (session['user_id'], lesson_id)).fetchone()
+    conn.close()
+
+    lines = [
+        f"# GÓI HỌC TẬP Ở NHÀ (OFFLINE) — {lesson['course_title']}",
+        f"## Bài học: {lesson['title']}",
+        "",
+        "### 1. Tài liệu bài giảng",
+    ]
+    if materials:
+        for idx, m in enumerate(materials, start=1):
+            lines.append(f"\n#### Tài liệu {idx}: {m['title']}\n")
+            lines.append(m['content'] or '')
+    else:
+        lines.append("Chưa có tài liệu đính kèm.")
+    lines.append("\n### 2. Ghi chú cá nhân đã đồng bộ")
+    lines.append((note_row['content'] if note_row and note_row['content'] else '(Chưa có ghi chú)'))
+    lines.append("\n### 3. Checklist ôn tập khi về nhà")
+    lines.append("- [ ] Đọc lại toàn bộ ý chính trong tài liệu")
+    lines.append("- [ ] Hoàn thành bài tập kiểm tra trên EduConnect")
+    lines.append("- [ ] Ghi lại câu hỏi thắc mắc cho buổi học tiếp theo")
+
+    content_text = "\n".join(lines)
+    filename = f"educonnect_lesson_{lesson_id}_home_pack.md"
+    return Response(
+        content_text,
+        mimetype='text/markdown; charset=utf-8',
+        headers={'Content-Disposition': f'attachment; filename={filename}'},
+    )
+
+
+@app.route('/api/home-study', methods=['GET'])
+@login_required
+def api_home_study_get():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    data = get_home_study_dashboard(conn, session['user_id'])
+    conn.close()
+    return jsonify({'success': True, 'data': data})
+
+
+@app.route('/api/mobile/home-study', methods=['GET'])
+@login_required
+def api_mobile_home_study():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    data = get_home_study_dashboard(conn, session['user_id'])
+    conn.close()
+    return api_ok({'home_study': data})
+
+
+@app.route('/api/home-study/settings', methods=['POST'])
+@login_required
+def api_home_study_settings():
+    data = request.get_json(silent=True) or request.form
+    daily_goal = max(15, min(240, int(data.get('daily_goal_minutes') or 45)))
+    pref_time = (data.get('preferred_study_time') or '20:00').strip()[:10]
+    reminder_enabled = 1 if str(data.get('home_reminder_enabled', '1')).lower() in ('1', 'true', 'yes', 'on') else 0
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    conn.execute('INSERT OR IGNORE INTO user_home_settings (user_id) VALUES (?)', (session['user_id'],))
+    conn.execute(
+        'UPDATE user_home_settings SET daily_goal_minutes=?, preferred_study_time=?, home_reminder_enabled=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?',
+        (daily_goal, pref_time, reminder_enabled, session['user_id']),
+    )
+    conn.commit()
+    dashboard = get_home_study_dashboard(conn, session['user_id'])
+    conn.close()
+    return jsonify({'success': True, 'message': 'Đã lưu lịch học ở nhà!', 'data': dashboard})
+
+
+@app.route('/api/home-study/task', methods=['POST'])
+@login_required
+def api_home_study_task():
+    data = request.get_json(silent=True) or request.form
+    title = (data.get('title') or '').strip()
+    lesson_id = int(data.get('lesson_id') or 0) or None
+    course_id = int(data.get('course_id') or 0) or None
+    if not title:
+        return jsonify({'success': False, 'message': 'Vui lòng nhập tên nhiệm vụ học ở nhà.'}), 400
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    conn.execute(
+        'INSERT INTO home_study_tasks (user_id, course_id, lesson_id, title, task_type) VALUES (?,?,?,?,?)',
+        (session['user_id'], course_id, lesson_id, title, 'homework'),
+    )
+    conn.commit()
+    dashboard = get_home_study_dashboard(conn, session['user_id'])
+    conn.close()
+    return jsonify({'success': True, 'message': 'Đã thêm nhiệm vụ học tại nhà!', 'data': dashboard})
+
+
+@app.route('/api/home-study/session', methods=['POST'])
+@login_required
+def api_home_study_session():
+    data = request.get_json(silent=True) or request.form
+    title = (data.get('title') or 'Ôn tập tại nhà').strip()
+    minutes = int(data.get('study_minutes') or 30)
+    lesson_id = int(data.get('lesson_id') or 0) or None
+    course_id = int(data.get('course_id') or 0) or None
+    task_id = int(data.get('task_id') or 0) or None
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    dashboard = complete_home_study_session(
+        conn,
+        session['user_id'],
+        title=title,
+        study_minutes=minutes,
+        lesson_id=lesson_id,
+        course_id=course_id,
+        task_id=task_id,
+    )
+    rank_info = compute_user_xp_and_rank(conn, session['user_id'])
+    conn.commit()
+    conn.close()
+    return jsonify({
+        'success': True,
+        'message': f'Đã ghi nhận {minutes} phút học ở nhà! Chuỗi học hiện tại: {dashboard["settings"]["home_streak"]} ngày.',
+        'data': {'home_study': dashboard, 'rank_info': rank_info},
+    })
+
+
+@app.route('/api/ai/makeup-study', methods=['POST'])
+@login_required
+def api_ai_makeup_study():
+    """Học bù khi đang trong diện nhắc nhở để gỡ cảnh báo và cải thiện độ tin cậy."""
+    data = request.get_json(silent=True) or request.form
+    title = (data.get('title') or 'Học bù ôn tập cải thiện cảnh báo AI').strip()
+    minutes = max(10, int(data.get('study_minutes') or 20))
+    lesson_id = int(data.get('lesson_id') or 0) or None
+    course_id = int(data.get('course_id') or 0) or None
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    u_row = conn.execute('SELECT inactivity_warnings FROM users WHERE id=?', (session['user_id'],)).fetchone()
+    old_warnings = int(u_row['inactivity_warnings'] or 0) if u_row else 0
+    dashboard = complete_home_study_session(
+        conn,
+        session['user_id'],
+        title=title,
+        study_minutes=minutes,
+        lesson_id=lesson_id,
+        course_id=course_id,
+    )
+    rank_info = compute_user_xp_and_rank(conn, session['user_id'])
+    evaluation = compute_user_evaluation(conn, session['user_id'])
+    monitoring = get_user_monitoring_summary(conn, session['user_id'])
+    conn.commit()
+    conn.close()
+    msg = (
+        f'Đã hoàn thành học bù ({minutes} phút) và gỡ toàn bộ {old_warnings}/3 cảnh báo nhắc nhở!'
+        if old_warnings > 0
+        else f'Đã ghi nhận phiên học bù {minutes} phút, độ tin cậy được củng cố!'
+    )
+    return jsonify({
+        'success': True,
+        'message': msg,
+        'data': {
+            'recovered': old_warnings > 0,
+            'cleared_warnings': old_warnings,
+            'warnings': 0,
+            'home_study': dashboard,
+            'rank_info': rank_info,
+            'evaluation': evaluation,
+            'monitoring': monitoring,
+        },
+    })
+
+
+@app.route('/xem-xet-mon-hoc/<int:course_id>')
+@login_required
+def xem_xet_mon_hoc(course_id):
+    """Trang xem chi tiết môn học bị hủy kết quả và điền lý do gửi giảng viên xem xét."""
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    course = conn.execute(
+        'SELECT c.*, u.name as instructor_name FROM courses c LEFT JOIN users u ON c.instructor_id=u.id WHERE c.id=?',
+        (course_id,),
+    ).fetchone()
+    if not course:
+        conn.close()
+        flash('Khóa học không tồn tại.', 'error')
+        return redirect(url_for('tai_khoan'))
+    req = conn.execute(
+        'SELECT rr.*, rv.name as reviewer_name FROM course_review_requests rr '
+        'LEFT JOIN users rv ON rr.reviewer_id=rv.id '
+        'WHERE rr.user_id=? AND rr.course_id=? ORDER BY rr.id DESC LIMIT 1',
+        (session['user_id'], course_id),
+    ).fetchone()
+    first_lesson = conn.execute(
+        'SELECT id FROM lessons WHERE course_id=? ORDER BY order_num ASC, id ASC LIMIT 1',
+        (course_id,),
+    ).fetchone()
+    warning_history = get_user_warning_history(conn, session['user_id'], course_id=course_id)
+    conn.close()
+    return render_template(
+        'xem-xet-mon-hoc.html',
+        course=course,
+        review_request=dict(req) if req else None,
+        first_lesson_id=first_lesson['id'] if first_lesson else None,
+        warning_history=warning_history,
+    )
+
+
+@app.route('/api/courses/<int:course_id>/review-request', methods=['POST'])
+@login_required
+def api_submit_course_review(course_id):
+    data = request.get_json(silent=True) or request.form
+    reason = (data.get('reason') or data.get('student_reason') or '').strip()
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    res = submit_course_review_request(conn, session['user_id'], course_id, reason)
+    conn.close()
+    status_code = 200 if res.get('success') else 400
+    return jsonify(res), status_code
+
+
+@app.route('/api/courses/<int:course_id>/review-requests/<int:req_id>/decide', methods=['POST'])
+@login_required
+def api_decide_course_review(course_id, req_id):
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    u_row = conn.execute('SELECT is_admin FROM users WHERE id=?', (session['user_id'],)).fetchone()
+    is_admin_user = bool(u_row and u_row['is_admin'])
+    if not is_admin_user and not can_manage_course(conn, course_id, session['user_id']):
+        conn.close()
+        return jsonify({'success': False, 'message': 'Chỉ giảng viên của môn học hoặc quản trị viên mới có quyền duyệt.'}), 403
+    data = request.get_json(silent=True) or request.form
+    decision = (data.get('decision') or '').strip().lower()
+    note = (data.get('reviewer_note') or data.get('note') or '').strip()
+    res = decide_course_review_request(conn, req_id, session['user_id'], decision, note)
+    conn.close()
+    status_code = 200 if res.get('success') else 400
+    return jsonify(res), status_code
+
+
+def _infer_notification_action_url(notif_dict):
+    url = (notif_dict.get('action_url') or '').strip()
+    if url:
+        return url
+    ntype = notif_dict.get('notif_type', '')
+    if ntype in ('inactivity_warning', 'course_cancelled', 'review_submitted', 'review_approved', 'review_rejected'):
+        return '/tai-khoan#courses'
+    if ntype == 'warning_recovered':
+        return '/tai-khoan#home-study'
+    if ntype == 'program_completed':
+        return '/tai-khoan#roadmap'
+    return '/tai-khoan#ai-coach'
+
+
+def _mark_all_user_notifications_read(conn, uid):
+    """Đánh dấu toàn bộ thông báo AI và cập nhật tuyển dụng đã đọc cho người dùng."""
+    conn.execute('UPDATE ai_notifications SET is_read=1 WHERE user_id=?', (uid,))
+    now_iso = datetime.now().isoformat()
+    has_rs = conn.execute(
+        'SELECT user_id FROM teacher_application_read_states WHERE user_id=?', (uid,)
+    ).fetchone()
+    if has_rs:
+        conn.execute(
+            'UPDATE teacher_application_read_states SET last_seen_at=? WHERE user_id=?',
+            (now_iso, uid),
+        )
+    else:
+        conn.execute(
+            'INSERT INTO teacher_application_read_states (user_id, last_seen_at) VALUES (?,?)',
+            (uid, now_iso),
+        )
+    conn.commit()
+
+
+@app.route('/thong-bao')
+@login_required
+def thong_bao():
+    """Trang Trung tâm Thông Báo chung; tự động đánh dấu đã xem để tắt badge số đỏ."""
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    ensure_teacher_recruitment_tables(conn)
+    uid = session['user_id']
+
+    raw_notifs = conn.execute(
+        'SELECT id, notif_type, title, message, warning_step, is_read, action_url, created_at '
+        'FROM ai_notifications WHERE user_id=? ORDER BY id DESC LIMIT 50',
+        (uid,),
+    ).fetchall()
+    notifications = []
+    for r in raw_notifs:
+        item = dict(r)
+        item['created_at'] = str(item.get('created_at') or '')[:19]
+        item['action_url'] = _infer_notification_action_url(item)
+        notifications.append(item)
+
+    pending_teacher_reviews = get_pending_review_requests_for_teacher(conn, uid)
+    for rr in pending_teacher_reviews:
+        rr['submitted_at'] = str(rr.get('submitted_at') or rr.get('created_at') or '')[:19]
+
+    ta_updates = conn.execute(
+        'SELECT a.id, a.status, a.reviewed_at, a.review_note as reviewer_note, j.title as job_title, c.title as course_title '
+        'FROM teacher_applications a '
+        'JOIN teacher_job_posts j ON j.id=a.job_post_id '
+        'JOIN courses c ON c.id=j.course_id '
+        'WHERE a.applicant_id=? AND a.reviewed_at IS NOT NULL '
+        'ORDER BY a.reviewed_at DESC LIMIT 10',
+        (uid,),
+    ).fetchall()
+
+    # Khi người dùng mở xem trang Thông báo -> đánh dấu toàn bộ đã đọc để mất thông báo đỏ trên header
+    _mark_all_user_notifications_read(conn, uid)
+    conn.close()
+    return render_template(
+        'thong-bao.html',
+        notifications=notifications,
+        pending_teacher_reviews=pending_teacher_reviews,
+        ta_updates=[dict(t) for t in ta_updates],
+    )
+
+
+@app.route('/api/notifications')
+@login_required
+def api_notifications():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    rows = conn.execute(
+        'SELECT id, notif_type, title, message, warning_step, is_read, action_url, created_at '
+        'FROM ai_notifications WHERE user_id=? ORDER BY id DESC LIMIT 20',
+        (session['user_id'],),
+    ).fetchall()
+    conn.close()
+    items = []
+    for r in rows:
+        d = dict(r)
+        d['action_url'] = _infer_notification_action_url(d)
+        items.append(d)
+    unread_count = sum(1 for d in items if not d.get('is_read'))
+    return jsonify({'success': True, 'data': {'notifications': items, 'unread_count': unread_count}})
+
+
+@app.route('/api/notifications/read', methods=['POST'])
+@login_required
+def api_notifications_read():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    ensure_teacher_recruitment_tables(conn)
+    _mark_all_user_notifications_read(conn, session['user_id'])
+    conn.close()
+    return jsonify({'success': True})
+
+
+# ── Admin: Giám sát học viên, AI Auto-Block & Đánh giá ───────────────────────
+@app.route('/admin/monitoring')
+@admin_required
+def admin_monitoring():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    learners_raw = conn.execute(
+        'SELECT id, name, email, student_rank, rank_points, reliability_score, quality_score, '
+        'is_blocked, blocked_reason, blocked_at, inactivity_warnings, last_activity_at '
+        'FROM users WHERE is_admin=0 ORDER BY is_blocked DESC, inactivity_warnings DESC, id DESC'
+    ).fetchall()
+    learners = []
+    for u in learners_raw:
+        ud = dict(u)
+        ev = compute_user_evaluation(conn, u['id'])
+        mon = get_user_monitoring_summary(conn, u['id'])
+        ud['reliability_score'] = ev['reliability_score']
+        ud['quality_score'] = ev['quality_score']
+        ud['focus_score'] = mon['focus_score']
+        ud['total_study_minutes'] = mon['total_study_minutes']
+        ud['tab_switch_count'] = mon['tab_switch_count']
+        ud['monitoring_label'] = mon['status_label']
+        learners.append(ud)
+
+    logs = conn.execute(
+        'SELECT l.*, u.name as user_name, c.title as course_title '
+        'FROM learner_monitoring_logs l '
+        'JOIN users u ON l.user_id=u.id '
+        'LEFT JOIN courses c ON l.course_id=c.id '
+        'ORDER BY l.id DESC LIMIT 40'
+    ).fetchall()
+    courses = conn.execute('SELECT id, title, level, total_students, COALESCE(interest_count,0) as interest_count FROM courses ORDER BY id ASC').fetchall()
+    prereqs = conn.execute(
+        'SELECT cp.*, c.title as course_title, pc.title as prereq_title '
+        'FROM course_prerequisites cp '
+        'JOIN courses c ON cp.course_id=c.id '
+        'JOIN courses pc ON cp.prerequisite_course_id=pc.id '
+        'ORDER BY cp.course_id ASC'
+    ).fetchall()
+    review_requests = get_review_requests_for_manager(conn)
+    conn.commit()
+    conn.close()
+    return render_template('admin/monitoring.html', learners=learners, logs=logs, courses=courses, prereqs=prereqs, review_requests=review_requests)
+
+
+@app.route('/admin/users/run-ai-monitor', methods=['POST'])
+@admin_required
+def admin_run_ai_monitor():
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    summary = run_inactivity_monitor_all(conn, cycle_advance=True)
+    conn.close()
+    return jsonify({
+        'success': True,
+        'message': f'AI đã kiểm tra {summary["checked"]} học viên: gửi {summary["warned"]} cảnh báo mới, tự động khóa {summary["blocked"]} tài khoản.',
+        'data': summary,
+    })
+
+
+@app.route('/admin/users/unblock/<int:uid>', methods=['POST'])
+@admin_required
+def admin_unblock_user(uid):
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    user = conn.execute('SELECT id, name FROM users WHERE id=? AND is_admin=0', (uid,)).fetchone()
+    if not user:
+        conn.close()
+        return jsonify({'success': False, 'message': 'Không tìm thấy học viên.'}), 404
+    unblock_user(conn, uid)
+    conn.close()
+    return jsonify({'success': True, 'message': f'Đã mở khóa cho học viên {user["name"]} và đặt lại bộ đếm cảnh báo.'})
+
+
+@app.route('/admin/users/evaluate/<int:uid>', methods=['POST'])
+@admin_required
+def admin_evaluate_user(uid):
+    try:
+        rel = int(request.form.get('reliability_rating', 80))
+        qual = int(request.form.get('quality_rating', 80))
+    except ValueError:
+        return jsonify({'success': False, 'message': 'Điểm đánh giá không hợp lệ.'}), 400
+    rel = max(0, min(100, rel))
+    qual = max(0, min(100, qual))
+    comment = request.form.get('comment', '').strip()
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    user = conn.execute('SELECT id, name FROM users WHERE id=? AND is_admin=0', (uid,)).fetchone()
+    if not user:
+        conn.close()
+        return jsonify({'success': False, 'message': 'Không tìm thấy học viên.'}), 404
+    conn.execute(
+        'INSERT INTO user_evaluations (user_id, evaluator_id, reliability_rating, quality_rating, comment) VALUES (?,?,?,?,?)',
+        (uid, session['user_id'], rel, qual, comment),
+    )
+    ev = compute_user_evaluation(conn, uid)
+    conn.commit()
+    conn.close()
+    return jsonify({
+        'success': True,
+        'message': f'Đã lưu đánh giá cho {user["name"]} (Độ tin cậy: {ev["reliability_score"]}, Chất lượng: {ev["quality_score"]}).',
+        'data': ev,
+    })
+
+
+@app.route('/admin/courses/prerequisites/<int:cid>', methods=['POST'])
+@admin_required
+def admin_manage_prerequisite(cid):
+    action = request.form.get('action', 'add')
+    prereq_id = request.form.get('prerequisite_course_id', type=int)
+    is_mandatory = 1 if str(request.form.get('is_mandatory', '1')) in ('1', 'true', 'on') else 0
+    if not prereq_id or prereq_id == cid:
+        return jsonify({'success': False, 'message': 'Môn tiên quyết không hợp lệ.'}), 400
+    conn = get_db()
+    ensure_learning_ecosystem_tables(conn)
+    if action == 'remove':
+        conn.execute('DELETE FROM course_prerequisites WHERE course_id=? AND prerequisite_course_id=?', (cid, prereq_id))
+        conn.commit()
+        conn.close()
+        return jsonify({'success': True, 'message': 'Đã xóa môn tiên quyết.'})
+    conn.execute(
+        'INSERT OR REPLACE INTO course_prerequisites (course_id, prerequisite_course_id, is_mandatory) VALUES (?,?,?)',
+        (cid, prereq_id, is_mandatory),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'message': 'Đã cập nhật môn học tiên quyết!'})
+
+
+@app.route('/admin/ai-engine/status')
+@admin_required
+def admin_ai_engine_status():
+    return jsonify({'success': True, 'data': get_ai_engine_settings()})
+
+
+@app.route('/admin/ai-engine/toggle', methods=['POST'])
+@admin_required
+def admin_ai_engine_toggle():
+    payload = request.get_json(silent=True) or {}
+    ai_mode = payload.get('ai_mode') or request.form.get('ai_mode')
+    gemini_api_key = payload.get('gemini_api_key')
+    if gemini_api_key is None:
+        gemini_api_key = request.form.get('gemini_api_key')
+    gemini_model = payload.get('gemini_model') or request.form.get('gemini_model')
+
+    if ai_mode and str(ai_mode).strip().lower() not in ('internal', 'gemini'):
+        return jsonify({'success': False, 'message': 'Chế độ AI không hợp lệ (chỉ hỗ trợ internal hoặc gemini).'}), 400
+
+    settings = update_ai_engine_settings(
+        ai_mode=ai_mode,
+        gemini_api_key=gemini_api_key,
+        gemini_model=gemini_model,
+    )
+    if settings['active_mode'] == 'gemini':
+        if settings['has_gemini_key']:
+            msg = f"Đã bật chế độ AI Gemini Nâng cao ({settings['gemini_model']})."
+        else:
+            msg = "Đã chuyển sang chế độ AI Gemini (lưu ý: bạn chưa nhập GEMINI_API_KEY nên hệ thống sẽ tạm fallback sang AI nội bộ)."
+    else:
+        msg = "Đã bật chế độ AI Nội bộ (Rule-Based miễn phí)."
+
+    return jsonify({'success': True, 'message': msg, 'data': settings})
+
+
 if __name__ == '__main__':
-    # Tự tạo DB lần đầu nếu chưa có file sqlite.
-    if not os.path.exists(DB):
+    from services.db_adapter import load_db_config
+    cfg = load_db_config(DB)
+    if cfg['backend'] == 'sqlite' and not os.path.exists(DB):
         init_db()
+    elif cfg['backend'] == 'mssql':
+        conn = get_db()
+        ensure_teacher_recruitment_tables(conn)
+        ensure_learning_ecosystem_tables(conn)
+        conn.commit()
+        conn.close()
     # Bind 0.0.0.0 để thiết bị di động trong cùng mạng LAN gọi được API.
     app.run(host='0.0.0.0', debug=True, port=5000)

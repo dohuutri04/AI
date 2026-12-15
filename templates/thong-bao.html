@@ -1,0 +1,134 @@
+{% extends 'layout.html' %}
+{% block title %}Thông Báo · EduConnect{% endblock %}
+
+{% block content %}
+<div style="max-width:900px;margin:32px auto;padding:0 18px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px;">
+    <div>
+      <h1 style="margin:0;font-size:1.55rem;">🔔 Trung Tâm Thông Báo</h1>
+      <p style="margin:4px 0 0;font-size:0.9rem;color:var(--neutral-500);">
+        Cảnh báo tiến độ AI, đơn xem xét học lại giữa học viên &amp; giảng viên, và các cập nhật học tập.
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn-outline-sm" onclick="markAllNotificationsRead()">✓ Đánh dấu tất cả đã đọc</button>
+      <a href="{{ url_for('tai_khoan') }}" class="btn-primary-sm">← Về Tài khoản</a>
+    </div>
+  </div>
+
+  {% if pending_teacher_reviews %}
+  <div style="margin-bottom:22px;padding:18px;border-radius:14px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.4);">
+    <h2 style="margin:0 0 12px;font-size:1.1rem;color:#d97706;">
+      📩 Đơn Xem Xét Học Lại Chờ Bạn Duyệt ({{ pending_teacher_reviews|length }})
+    </h2>
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      {% for rr in pending_teacher_reviews %}
+      <div style="padding:14px;border-radius:10px;background:var(--white, #fff);border:1px solid var(--neutral-200);display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;">
+        <div style="flex:1;min-width:240px;">
+          <div style="font-weight:700;font-size:0.95rem;color:var(--neutral-900);">
+            {{ rr.student_name }} <span style="font-weight:400;color:var(--neutral-500);">({{ rr.student_email }})</span>
+          </div>
+          <div style="font-size:0.86rem;color:var(--brand-600);font-weight:600;margin-top:2px;">
+            📚 Môn học: {{ rr.course_title }}
+          </div>
+          <div style="font-size:0.88rem;color:var(--neutral-700);margin-top:6px;">
+            <strong>Lý do học viên gửi:</strong> <em>"{{ rr.student_reason }}"</em>
+          </div>
+          <div style="font-size:0.78rem;color:var(--neutral-500);margin-top:4px;">
+            Tiến độ trước khi hủy: {{ rr.previous_progress or 0 }}% • Gửi lúc: {{ rr.submitted_at }}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="btn-primary-sm" style="background:#16a34a;" onclick="decideFromNotif({{ rr.course_id }}, {{ rr.id }}, 'approve')">
+            ✅ Duyệt cho học lại
+          </button>
+          <button type="button" class="btn-outline-sm" style="color:#dc2626;border-color:#fca5a5;" onclick="decideFromNotif({{ rr.course_id }}, {{ rr.id }}, 'reject')">
+            ❌ Không duyệt
+          </button>
+          <a href="{{ url_for('chinh_sua_khoa_hoc', course_id=rr.course_id) }}#review-requests-section" class="btn-outline-sm">
+            Quản lý môn →
+          </a>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div style="padding:18px;border-radius:14px;background:var(--white, #fff);border:1px solid var(--neutral-200);">
+    <h2 style="margin:0 0 14px;font-size:1.1rem;color:var(--neutral-900);">
+      📬 Danh Sách Thông Báo ({{ notifications|length }})
+    </h2>
+    {% if notifications %}
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      {% for n in notifications %}
+      <div style="padding:14px 16px;border-radius:10px;border:1px solid {{ 'rgba(59,130,246,0.45)' if not n.is_read else 'var(--neutral-200)' }};background:{{ 'rgba(59,130,246,0.07)' if not n.is_read else 'transparent' }};display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;">
+        <div style="flex:1;min-width:240px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            {% if not n.is_read %}
+            <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#2563eb;"></span>
+            {% endif %}
+            <strong style="font-size:0.95rem;color:var(--neutral-900);">{{ n.title }}</strong>
+            <span style="font-size:0.76rem;color:var(--neutral-500);">• {{ n.created_at }}</span>
+          </div>
+          <div style="font-size:0.88rem;color:var(--neutral-700);line-height:1.55;">{{ n.message }}</div>
+        </div>
+        {% if n.action_url %}
+        <div>
+          <a href="{{ n.action_url }}" class="btn-outline-sm">
+            {% if n.notif_type == 'course_review_appeal_for_teacher' %}⚖️ Xem &amp; Duyệt{% else %}Xem chi tiết →{% endif %}
+          </a>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div style="text-align:center;padding:30px;color:var(--neutral-500);font-size:0.92rem;">
+      Bạn chưa có thông báo nào.
+    </div>
+    {% endif %}
+  </div>
+
+  {% if ta_updates %}
+  <div style="margin-top:20px;padding:16px 18px;border-radius:14px;background:var(--white, #fff);border:1px solid var(--neutral-200);">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+      <h3 style="margin:0;font-size:1rem;">🧾 Cập Nhật Đơn Tuyển Giáo Viên / Trợ Giảng</h3>
+      <a href="{{ url_for('my_teacher_applications') }}" class="btn-outline-sm">Xem chi tiết đơn →</a>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      {% for t in ta_updates %}
+      <div style="font-size:0.86rem;color:var(--neutral-700);">
+        • <strong>{{ t.job_title }}</strong> ({{ t.course_title }}) — Trạng thái: <strong>{{ t.status }}</strong>
+        {% if t.reviewer_note %} · <em>{{ t.reviewer_note }}</em>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function markAllNotificationsRead() {
+  const res = await fetch('/api/notifications/read', { method: 'POST' });
+  const data = await res.json();
+  if (data.success) location.reload();
+}
+
+async function decideFromNotif(courseId, reqId, decision) {
+  const note = decision === 'reject'
+    ? (prompt('Nhập lý do không duyệt (học viên sẽ buộc phải đăng ký lại từ đầu):', '') || '')
+    : (prompt('Ghi chú duyệt cho học lại (không bắt buộc):', 'Đồng ý cho học lại môn này.') || '');
+  const res = await fetch(`/api/courses/${courseId}/review-requests/${reqId}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, reviewer_note: note })
+  });
+  const data = await res.json();
+  alert(data.message || (data.success ? 'Đã xử lý.' : 'Có lỗi xảy ra.'));
+  if (data.success) location.reload();
+}
+</script>
+{% endblock %}

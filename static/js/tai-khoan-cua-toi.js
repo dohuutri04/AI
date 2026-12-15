@@ -67,7 +67,7 @@ document.querySelectorAll('.pnav-link[data-tab]').forEach(link => {
 
 // Open tab from URL hash
 const hash = location.hash.replace('#', '');
-const validTabs = ['courses', 'my-courses', 'ai-coach', 'wallet', 'profile', 'security'];
+const validTabs = ['courses', 'roadmap', 'rank-eval', 'home-study', 'my-courses', 'ai-coach', 'wallet', 'profile', 'security'];
 if (hash && validTabs.includes(hash)) {
   switchTab(hash);
 }
@@ -86,7 +86,15 @@ function renderCoachMessage(text) {
 }
 
 function getCoachModeLabel(source) {
-  return source === 'gemini' ? 'Gemini Mode' : 'Internal/Free Mode';
+  if (source === 'claude') return 'Claude Mode';
+  if (source === 'gemini') return 'Gemini Mode';
+  return 'Internal/Free Mode';
+}
+
+function getCoachSourceLabel(source) {
+  if (source === 'claude') return 'Claude';
+  if (source === 'gemini') return 'Gemini';
+  return 'AI nội bộ';
 }
 
 async function refreshAICoach(options = {}) {
@@ -130,7 +138,9 @@ async function refreshAICoach(options = {}) {
       titleEl.textContent = `✨ AI Coach (${getCoachModeLabel(profile.coach_source)})`;
     }
     textEl.innerHTML = renderCoachMessage(profile.coach_message || 'Chưa có phản hồi mới.');
-    sourceEl.textContent = `Nguồn phản hồi: ${profile.coach_source === 'gemini' ? 'Gemini' : 'AI nội bộ'}`;
+    const modelPart = profile.coach_model ? ` • Model: ${profile.coach_model}` : '';
+    const latPart = profile.coach_latency_ms !== undefined ? ` • Thời gian: ${profile.coach_latency_ms} ms` : '';
+    sourceEl.textContent = `Nguồn phản hồi: ${getCoachSourceLabel(profile.coach_source)}${modelPart}${latPart}`;
     // Nhắc học chủ động từ AI (dựa trên mức độ inactivity/risk).
     if (profile.reminder && reminderTitleEl && reminderMsgEl) {
       reminderTitleEl.textContent = profile.reminder.title || '🔔 Nhắc học từ AI';
@@ -227,12 +237,24 @@ document.getElementById('profile-form')?.addEventListener('submit', async e => {
   e.preventDefault();
   const btn = e.target.querySelector('button[type=submit]');
   const orig = btn.textContent;
-  btn.textContent = 'Đang lưu...'; btn.disabled = true;
+  btn.textContent = '⏳ Đang lưu...'; btn.disabled = true;
   try {
     const res = await fetch('/update-profile', { method: 'POST', body: new FormData(e.target) });
     const data = await res.json();
     showFormMsg('profile-msg', data.message, data.success ? 'success' : 'error');
-    if (data.success) showToast('Cập nhật thành công!', 'success');
+    if (data.success) {
+      showToast(data.message || 'Cập nhật thành công!', 'success');
+      if (data.data) {
+        const heroName = document.querySelector('.profile-hero-info h1');
+        const heroEmail = document.querySelector('.profile-hero-info p');
+        const heroAvatar = document.querySelector('.profile-avatar-big');
+        if (heroName && data.data.name) heroName.textContent = data.data.name;
+        if (heroEmail && data.data.email) heroEmail.textContent = data.data.email;
+        if (heroAvatar && data.data.name) heroAvatar.textContent = data.data.name.trim().charAt(0).toUpperCase();
+        const secEmail = document.querySelector('#tab-security .security-item:nth-child(2) p');
+        if (secEmail && data.data.email) secEmail.textContent = data.data.email;
+      }
+    }
   } catch { showFormMsg('profile-msg', 'Có lỗi xảy ra.', 'error'); }
   btn.textContent = orig; btn.disabled = false;
 });
@@ -569,5 +591,119 @@ async function submitDeleteAccount() {
   } catch {
     showFormMsg('delete-account-msg', 'Có lỗi xảy ra. Vui lòng thử lại.', 'error');
     btn.textContent = orig; btn.disabled = false;
+  }
+}
+
+// ══════════════════════════════════════════
+// RANK UPGRADE, PROGRAMS & HOME STUDY MODE
+// ══════════════════════════════════════════
+async function upgradeStudentRank() {
+  const btn = document.getElementById('btn-upgrade-rank');
+  const msgEl = document.getElementById('rank-upgrade-msg');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/student/upgrade-rank', { method: 'POST' });
+    const data = await res.json();
+    if (msgEl) {
+      msgEl.textContent = data.message || '';
+      msgEl.style.color = data.success ? '#15803d' : '#b45309';
+    }
+    showToast(data.message || 'Đã kiểm tra nâng hạng.', data.success ? 'success' : 'error');
+    if (data.success) setTimeout(() => location.reload(), 900);
+  } catch {
+    showToast('Không thể nâng hạng lúc này.', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function selectTrainingProgram(programId) {
+  try {
+    const res = await fetch(`/api/programs/select/${programId}`, { method: 'POST' });
+    const data = await res.json();
+    showToast(data.message || 'Đã chuyển chương trình đào tạo.', data.success ? 'success' : 'error');
+    if (data.success) setTimeout(() => location.reload(), 800);
+  } catch {
+    showToast('Không thể chuyển chương trình đào tạo.', 'error');
+  }
+}
+
+async function markNotificationsRead() {
+  try {
+    await fetch('/api/notifications/read', { method: 'POST' });
+    showToast('Đã đánh dấu tất cả thông báo đã đọc.', 'success');
+  } catch {}
+}
+
+async function submitMakeupStudy() {
+  try {
+    const res = await fetch('/api/ai/makeup-study', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Học bù cải thiện cảnh báo AI', study_minutes: 20 })
+    });
+    const data = await res.json();
+    showToast(data.message || 'Đã ghi nhận học bù!', data.success ? 'success' : 'error');
+    if (data.success) setTimeout(() => location.reload(), 700);
+  } catch {
+    showToast('Không thể ghi nhận phiên học bù.', 'error');
+  }
+}
+
+document.getElementById('home-settings-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const goal = document.getElementById('home-goal-minutes')?.value || 45;
+  const prefTime = document.getElementById('home-pref-time')?.value || '20:00';
+  const enabled = document.getElementById('home-reminder-enabled')?.checked ? 1 : 0;
+  try {
+    const res = await fetch('/api/home-study/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        daily_goal_minutes: Number(goal),
+        preferred_study_time: prefTime,
+        home_reminder_enabled: enabled
+      })
+    });
+    const data = await res.json();
+    showToast(data.message || 'Đã lưu lịch học ở nhà!', data.success ? 'success' : 'error');
+  } catch {
+    showToast('Không thể lưu cài đặt học ở nhà.', 'error');
+  }
+});
+
+async function addHomeTask() {
+  const input = document.getElementById('new-home-task-title');
+  const title = (input?.value || '').trim();
+  if (!title) {
+    showToast('Vui lòng nhập tên việc cần làm khi về nhà.', 'error');
+    return;
+  }
+  try {
+    const res = await fetch('/api/home-study/task', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title })
+    });
+    const data = await res.json();
+    showToast(data.message || 'Đã thêm nhiệm vụ.', data.success ? 'success' : 'error');
+    if (data.success) setTimeout(() => location.reload(), 700);
+  } catch {
+    showToast('Lỗi kết nối.', 'error');
+  }
+}
+
+async function completeHomeSession(taskId, title, minutes) {
+  try {
+    const res = await fetch('/api/home-study/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: taskId, title, study_minutes: minutes })
+    });
+    const data = await res.json();
+    showToast(data.message || 'Đã ghi nhận phiên học ở nhà!', data.success ? 'success' : 'error');
+    if (data.success) setTimeout(() => location.reload(), 800);
+  } catch {
+    showToast('Không thể ghi nhận phiên học ở nhà.', 'error');
   }
 }

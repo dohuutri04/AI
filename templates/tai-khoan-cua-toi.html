@@ -14,8 +14,11 @@
       <h1>{{ user.name }}</h1>
       <p>{{ user.email }}</p>
       <div class="profile-badges">
-        <span class="badge-profile">🎓 Thành Viên</span>
-        <span class="badge-profile">📅 {{ user.created_at[:10] if user.created_at else '2024' }}</span>
+        {% set rk = ai_profile.rank_info.current_rank if ai_profile.rank_info else {'badge':'🥉','name':'Đồng'} %}
+        {% set ev = ai_profile.evaluation if ai_profile.evaluation else {'reliability_score':80,'quality_score':75} %}
+        <span class="badge-profile" id="hero-rank-badge">{{ rk.badge }} Hạng {{ rk.name }} ({{ ai_profile.rank_info.xp if ai_profile.rank_info else 0 }} XP)</span>
+        <span class="badge-profile">🛡️ Tin cậy: {{ ev.reliability_score }}/100</span>
+        <span class="badge-profile">⭐ Chất lượng: {{ ev.quality_score }}/100</span>
         <span class="badge-profile">📚 {{ enrolled_courses|length }} khóa đang học</span>
         <span class="badge-profile">🏫 {{ created_courses|length }} khóa đã tạo</span>
       </div>
@@ -41,11 +44,20 @@
         <a href="#courses" class="pnav-link active" data-tab="courses">
           <span>📚</span> Khóa Học Của Tôi
         </a>
-        <a href="#my-courses" class="pnav-link" data-tab="my-courses">
-          <span>🏫</span> Khóa Học Tôi Tạo
+        <a href="#roadmap" class="pnav-link" data-tab="roadmap">
+          <span>🗺️</span> Môn Cần Học & Lộ Trình
+        </a>
+        <a href="#rank-eval" class="pnav-link" data-tab="rank-eval">
+          <span>🏆</span> Nâng Hạng & Đánh Giá
+        </a>
+        <a href="#home-study" class="pnav-link" data-tab="home-study">
+          <span>🏠</span> Góc Học Ở Nhà
         </a>
         <a href="#ai-coach" class="pnav-link" data-tab="ai-coach">
-          <span>🤖</span> AI Cá Nhân Hóa
+          <span>🤖</span> AI & Giám Sát Học Tập
+        </a>
+        <a href="#my-courses" class="pnav-link" data-tab="my-courses">
+          <span>🏫</span> Khóa Học Tôi Tạo
         </a>
         <a href="#wallet" class="pnav-link" data-tab="wallet">
           <span>💳</span> Ví Của Tôi
@@ -88,8 +100,53 @@
                 </div>
                 <span class="progress-label">{{ course.progress }}%</span>
               </div>
+              {% set rr = course_review_map.get(course.id) if course_review_map else None %}
+              {% if rr and rr.status in ['awaiting_appeal', 'pending'] %}
+              <div style="margin-top:12px;padding:12px 14px;border-radius:10px;background:rgba(220,38,38,0.1);border:1px solid rgba(248,113,113,0.35);font-size:0.84rem;line-height:1.55;">
+                <div style="font-weight:700;color:#ef4444;margin-bottom:4px;">
+                  📌 Lý do bị hủy:
+                </div>
+                <div style="color:var(--neutral-900);margin-bottom:6px;">
+                  {{ rr.cancel_reason }}
+                  {% if rr.previous_progress is not none %}
+                  <span style="opacity:0.85;">(Tiến độ trước khi hủy: <strong>{{ rr.previous_progress }}%</strong>)</span>
+                  {% endif %}
+                </div>
+                {% if rr.status == 'pending' and rr.student_reason %}
+                <div style="margin-bottom:6px;color:#d97706;">
+                  <strong>📝 Lý do bạn đã gửi xem xét:</strong> <em>"{{ rr.student_reason }}"</em>
+                </div>
+                {% endif %}
+                {% if warning_history and warning_history.notifications %}
+                <div style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(248,113,113,0.35);">
+                  <div style="font-weight:700;color:var(--neutral-900);margin-bottom:6px;">
+                    🔔 Lịch sử nhắc nhở ({{ warning_history.notifications|length }} mốc):
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:5px;">
+                    {% for wn in warning_history.notifications %}
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:6px 8px;border-radius:7px;background:rgba(148,163,184,0.1);font-size:0.8rem;">
+                      <div>
+                        <strong style="color:var(--neutral-900);">{{ wn.title }}</strong>
+                        <div style="color:var(--neutral-500);margin-top:2px;">{{ wn.message }}</div>
+                      </div>
+                      <span style="white-space:nowrap;color:var(--neutral-500);font-size:0.75rem;">{{ wn.created_at }}</span>
+                    </div>
+                    {% endfor %}
+                  </div>
+                </div>
+                {% endif %}
+              </div>
+              {% endif %}
             </div>
             <div class="enrolled-actions">
+              {% if rr and rr.status in ['awaiting_appeal', 'pending'] %}
+              <div class="enrolled-status" style="background:#fee2e2;color:#b91c1c;">
+                {% if rr.status == 'pending' %}⏳ Chờ giảng viên duyệt{% else %}⛔ Hủy kết quả môn học{% endif %}
+              </div>
+              <a href="{{ url_for('xem_xet_mon_hoc', course_id=course.id) }}" class="btn-continue" style="background:#dc2626;">
+                📝 Xem &amp; Gửi Xem Xét
+              </a>
+              {% else %}
               <div class="enrolled-status {% if course.progress == 100 %}status-done{% elif course.progress > 0 %}status-learning{% else %}status-new{% endif %}">
                 {% if course.progress == 100 %}✅ Hoàn thành
                 {% elif course.progress > 0 %}▶️ Đang học
@@ -98,6 +155,7 @@
               <a href="{{ url_for('xem_bai_hoc', lesson_id=course.first_lesson_id) if course.first_lesson_id else url_for('tai_khoan') }}" class="btn-continue">
                 {% if course.progress == 100 %}Ôn Tập{% else %}Tiếp Tục Học{% endif %}
               </a>
+              {% endif %}
             </div>
           </div>
           {% endfor %}
@@ -259,7 +317,7 @@
         <div class="ai-card">
           <div class="ai-coach-head">
             <h3 id="ai-coach-title">
-              ✨ AI Coach {% if ai_profile.coach_source == 'gemini' %}(Gemini Mode){% else %}(Internal/Free Mode){% endif %}
+              ✨ AI Coach {% if ai_profile.coach_source == 'claude' %}(Claude Mode){% elif ai_profile.coach_source == 'gemini' %}(Gemini Mode){% else %}(Internal/Free Mode){% endif %}
             </h3>
             <button type="button" class="btn-outline-sm ai-refresh-btn" id="ai-refresh-btn" onclick="refreshAICoach()">
               🔄 Làm mới phản hồi
@@ -267,7 +325,9 @@
           </div>
           <p class="ai-coach-text" id="ai-coach-text">{{ ai_profile.coach_message | replace('\n', '<br>') | safe }}</p>
           <div class="ai-coach-source" id="ai-coach-source">
-            Nguồn phản hồi: {% if ai_profile.coach_source == 'gemini' %}Gemini{% else %}AI nội bộ{% endif %}
+            Nguồn phản hồi: {% if ai_profile.coach_source == 'claude' %}Claude{% elif ai_profile.coach_source == 'gemini' %}Gemini{% else %}AI nội bộ{% endif %}
+            {% if ai_profile.coach_model %} • Model: {{ ai_profile.coach_model }}{% endif %}
+            {% if ai_profile.coach_latency_ms is defined %} • Thời gian: {{ ai_profile.coach_latency_ms }} ms{% endif %}
           </div>
           <div class="ai-coach-status" id="ai-coach-status"></div>
         </div>
@@ -344,7 +404,83 @@
         </div>
 
         <div class="ai-card">
-          <h3>📌 Khóa học đề xuất cho bạn</h3>
+          <h3>🛡️ Giám Sát Học Tập & Cảnh Báo Tự Động (3 Lần → Khóa)</h3>
+          {% set mon = ai_profile.monitoring %}
+          {% set inact = ai_profile.inactivity_status %}
+          <div class="ai-summary-grid" style="margin-bottom:12px;">
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Điểm tập trung</div>
+              <div class="ai-summary-value">{{ mon.focus_score if mon else 100 }}/100</div>
+            </div>
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Thời gian học giám sát</div>
+              <div class="ai-summary-value">{{ mon.total_study_minutes if mon else 0 }} phút</div>
+            </div>
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Cảnh báo không hoạt động</div>
+              <div class="ai-summary-value" style="{% if inact and inact.warnings >= 2 %}color:#dc2626;{% endif %}">
+                {{ inact.warnings if inact else 0 }}/3 lần
+              </div>
+            </div>
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Trạng thái giám sát</div>
+              <div class="ai-summary-value">{{ mon.status_label if mon else 'Học tập nghiêm túc' }}</div>
+            </div>
+          </div>
+          {% if ai_profile.cancelled_courses %}
+          <div style="margin-bottom:14px;padding:12px 14px;border-radius:10px;border:1px solid #ef4444;background:#fef2f2;">
+            <div style="font-weight:700;color:#991b1b;margin-bottom:6px;">⛔ Môn học bị hủy kết quả sau 3 lần nhắc nhở</div>
+            {% for cc in ai_profile.cancelled_courses %}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;border-top:1px dashed #fecaca;">
+              <div style="font-size:0.86rem;color:#7f1d1d;">
+                <strong>{{ cc.course_title }}</strong> —
+                {% if cc.status == 'pending' %}⏳ Đang chờ giảng viên duyệt đơn xem xét{% else %}Ấn vào xem để điền lý do gửi giảng viên xem xét{% endif %}
+              </div>
+              <a href="{{ url_for('xem_xet_mon_hoc', course_id=cc.course_id) }}" class="btn-primary-sm" style="background:#dc2626;">
+                📝 Xem &amp; Gửi Xem Xét
+              </a>
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if ai_profile.rejected_courses %}
+          <div style="margin-bottom:14px;padding:12px 14px;border-radius:10px;border:1px solid #f59e0b;background:#fffbeb;">
+            <div style="font-weight:700;color:#92400e;margin-bottom:6px;">❌ Đơn xem xét không được duyệt — Buộc đăng ký lại từ đầu</div>
+            {% for rc in ai_profile.rejected_courses %}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;">
+              <span style="font-size:0.86rem;color:#78350f;"><strong>{{ rc.course_title }}</strong></span>
+              <a href="{{ url_for('xem_xet_mon_hoc', course_id=rc.course_id) }}" class="btn-primary-sm">🔄 Đăng ký lại từ đầu</a>
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if inact and inact.warnings > 0 and not inact.is_blocked %}
+          <div style="margin-bottom:14px;padding:12px 14px;border-radius:10px;border:1px solid #f59e0b;background:#fffbeb;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div style="font-size:0.86rem;color:#92400e;flex:1;min-width:220px;">
+              <strong>⚠️ Bạn đang bị AI nhắc nhở ({{ inact.warnings }}/3 lần)</strong><br>
+              Bạn có thể <strong>học bù ngay</strong> (đọc tài liệu/làm bài hoặc ghi nhận phiên ôn tập bù) để gỡ cảnh báo và cải thiện độ tin cậy. Nếu bị khóa sau 3 lần nhắc, toàn bộ đăng ký môn học và tiến độ sẽ bị đặt lại để học lại từ đầu.
+            </div>
+            <button type="button" class="btn-primary-sm" onclick="submitMakeupStudy()">📚 Học bù cải thiện ngay</button>
+          </div>
+          {% endif %}
+          {% if inact and inact.notifications %}
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:0.86rem;color:#334155;">Thông báo từ hệ thống AI</strong>
+            <button type="button" class="btn-outline-sm" style="font-size:0.75rem;padding:4px 10px;" onclick="markNotificationsRead()">✓ Đánh dấu đã đọc</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            {% for n in inact.notifications[:5] %}
+            <div style="padding:10px 12px;border-radius:10px;border:1px solid {% if n.notif_type in ['inactivity_warning','auto_block'] %}#fca5a5;background:#fef2f2;{% else %}#e2e8f0;background:#f8fafc;{% endif %}">
+              <div style="font-weight:700;font-size:0.86rem;">{{ n.title }}</div>
+              <div style="font-size:0.82rem;color:#475569;margin-top:3px;">{{ n.message }}</div>
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="ai-card">
+          <h3>📌 Khóa học đề xuất cho bạn (Ưu tiên theo số lượng, quan tâm & tiên quyết)</h3>
           {% if ai_profile.recommendations %}
           <div class="ai-reco-list">
             {% for course in ai_profile.recommendations %}
@@ -352,8 +488,9 @@
               <div class="ai-reco-main">
                 <div class="ai-reco-title">{{ course.title }}</div>
                 <div class="ai-reco-meta">
-                  {{ course.category_name or 'Chưa phân loại' }} • {{ course.level }} • ⭐ {{ "%.1f"|format(course.rating or 0) }}
+                  {{ course.category_name or 'Chưa phân loại' }} • {{ course.level }} • ⭐ {{ "%.1f"|format(course.rating or 0) }} • 👥 {{ "{:,}".format(course.total_students or 0) }} HV • ❤️ {{ course.interest_count or 0 }} quan tâm
                 </div>
+                <div style="font-size:0.78rem;color:#2563eb;margin-top:4px;">{{ course.priority_reason }}</div>
               </div>
               <div class="ai-reco-side">
                 <div class="ai-reco-price">{{ "{:,.0f}".format(course.price or 0) }}₫</div>
@@ -363,7 +500,324 @@
             {% endfor %}
           </div>
           {% else %}
-          <p>Hiện chưa có gợi ý mới. Hãy hoàn thành thêm bài học để AI cập nhật đề xuất tốt hơn.</p>
+          <p>Bạn đã đăng ký hoặc hoàn thành các khóa học hiện có! Xem tab <b>Môn Cần Học &amp; Lộ Trình</b> để nhận đề xuất chương trình đào tạo mới.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <!-- Tab: Roadmap & Required Subjects -->
+      <div class="tab-panel" id="tab-roadmap">
+        <div class="panel-header">
+          <h2>🗺️ Các Môn Cần Học &amp; Lộ Trình Tiên Quyết</h2>
+          <a href="{{ url_for('tat_ca_khoa_hoc') }}" class="btn-primary-sm">Khám Phá Thêm</a>
+        </div>
+
+        {% set rm = ai_profile.roadmap %}
+        {% if rm and rm.active_program %}
+        <div class="ai-card" style="background:linear-gradient(135deg,#eef2ff,#ffffff);border-color:#c7d2fe;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:0.78rem;font-weight:700;color:#4f46e5;text-transform:uppercase;">Chương trình đào tạo đang theo</div>
+              <h3 style="margin:4px 0;">{{ rm.active_program.badge_icon }} {{ rm.active_program.title }}</h3>
+              <p style="margin:0;font-size:0.86rem;color:#475569;">{{ rm.active_program.description }} (Mục tiêu: {{ rm.active_program.career_outcome }})</p>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:1.3rem;font-weight:800;color:#4f46e5;">{{ rm.active_program.progress_pct }}%</div>
+              <div style="font-size:0.78rem;color:#64748b;">{{ rm.active_program.completed_courses }}/{{ rm.active_program.total_courses }} môn</div>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if rm and (rm.all_courses_completed or rm.current_program_completed) %}
+        <div class="ai-card" style="border-color:#86efac;background:#f0fdf4;">
+          <h3>🎓 Chúc mừng! Bạn đã hoàn thành chương trình hiện tại — Đề xuất chương trình đào tạo tiếp theo</h3>
+          <div class="ai-reco-list" style="margin-top:10px;">
+            {% for prog in rm.alternative_programs %}
+            <div class="ai-reco-item">
+              <div class="ai-reco-main">
+                <div class="ai-reco-title">{{ prog.badge_icon }} {{ prog.title }}</div>
+                <div class="ai-reco-meta">{{ prog.description }} • {{ prog.total_courses }} môn • Tiến độ {{ prog.progress_pct }}%</div>
+              </div>
+              <div class="ai-reco-side">
+                <button type="button" class="btn-primary-sm" onclick="selectTrainingProgram({{ prog.id }})">Chọn chương trình</button>
+              </div>
+            </div>
+            {% endfor %}
+            {% for ext in rm.external_next_programs %}
+            <div class="ai-reco-item" style="background:#fff;">
+              <div class="ai-reco-main">
+                <div class="ai-reco-title">{{ ext.badge_icon }} {{ ext.title }} (Đề xuất chuyên sâu)</div>
+                <div class="ai-reco-meta">{{ ext.description }} • Đầu ra: {{ ext.career_outcome }}</div>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+        <div class="ai-card">
+          <h3>📌 Thứ tự các môn cần học (Ưu tiên tiên quyết, số lượng &amp; độ quan tâm)</h3>
+          {% if rm and rm.required_subjects %}
+          <div class="ai-reco-list">
+            {% for subj in rm.required_subjects %}
+            <div class="ai-reco-item" style="{% if not subj.can_learn_now %}opacity:0.86;background:#fffbeb;border-color:#fde68a;{% endif %}">
+              <div class="ai-reco-main">
+                <div class="ai-reco-title">
+                  <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#eef2ff;color:#4338ca;font-size:0.75rem;margin-right:6px;">Bước {{ subj.roadmap_order }}</span>
+                  {{ subj.title }}
+                </div>
+                <div class="ai-reco-meta">
+                  {{ subj.category_name or 'Chung' }} • {{ subj.level }} • 👥 {{ "{:,}".format(subj.total_students or 0) }} HV • ❤️ {{ subj.interest_count or 0 }} quan tâm • Điểm ưu tiên: <b>{{ subj.priority_score }}</b>
+                </div>
+                <div style="font-size:0.8rem;margin-top:4px;color:{% if subj.can_learn_now %}#15803d{% else %}#b45309{% endif %};">
+                  {% if subj.can_learn_now %}
+                    ✅ Sẵn sàng học ngay • {{ subj.priority_reason }}
+                  {% else %}
+                    🔒 Cần học xong tiên quyết trước: {% for p in subj.unmet_mandatory %}<b>{{ p.prereq_title }}</b>{% if not loop.last %}, {% endif %}{% endfor %}
+                  {% endif %}
+                </div>
+              </div>
+              <div class="ai-reco-side">
+                {% if subj.is_enrolled %}
+                  <a href="{{ url_for('tai_khoan') }}#courses" class="btn-primary-sm">Đang học ({{ subj.progress }}%)</a>
+                {% elif subj.can_learn_now %}
+                  <a href="{{ url_for('tat_ca_khoa_hoc') }}" class="btn-primary-sm">Đăng ký học</a>
+                {% else %}
+                  <span style="font-size:0.78rem;color:#92400e;font-weight:700;">Chờ môn tiên quyết</span>
+                {% endif %}
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p>Bạn đã hoàn thành toàn bộ các môn học trong hệ thống! Hãy chuyển sang các chương trình đào tạo đề xuất ở trên.</p>
+          {% endif %}
+        </div>
+
+        {% if rm and rm.alternative_programs %}
+        <div class="ai-card">
+          <h3>🔄 Các chương trình đào tạo khác trên EduConnect</h3>
+          <div class="ai-reco-list">
+            {% for prog in rm.alternative_programs %}
+            <div class="ai-reco-item">
+              <div class="ai-reco-main">
+                <div class="ai-reco-title">{{ prog.badge_icon }} {{ prog.title }}</div>
+                <div class="ai-reco-meta">{{ prog.description }} • Đầu ra: {{ prog.career_outcome }} • Đã học {{ prog.completed_courses }}/{{ prog.total_courses }} môn</div>
+              </div>
+              <div class="ai-reco-side">
+                <button type="button" class="btn-outline-sm" onclick="selectTrainingProgram({{ prog.id }})">Chuyển lộ trình</button>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+      </div>
+
+      <!-- Tab: Rank & User Evaluation -->
+      <div class="tab-panel" id="tab-rank-eval">
+        <div class="panel-header">
+          <h2>🏆 Nâng Hạng Học Viên &amp; Đánh Giá Chất Lượng</h2>
+          <a href="{{ url_for('bang_xep_hang') }}" class="btn-primary-sm">Xem Bảng Xếp Hạng →</a>
+        </div>
+
+        {% set ri = ai_profile.rank_info %}
+        {% set ev = ai_profile.evaluation %}
+        <div class="ai-card" style="background:linear-gradient(135deg,#fffbeb,#ffffff);border-color:#fde68a;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:0.78rem;font-weight:700;color:#b45309;text-transform:uppercase;">Hạng học viên hiện tại</div>
+              <h3 id="rank-current-title" style="font-size:1.35rem;margin:4px 0;">
+                {{ ri.current_rank.badge }} Hạng {{ ri.current_rank.name }} — <span id="rank-xp-value">{{ ri.xp }}</span> XP
+              </h3>
+              <p style="margin:0;font-size:0.86rem;color:#475569;">
+                {% if ri.next_rank %}
+                  Mốc tiếp theo: <b>{{ ri.next_rank.badge }} {{ ri.next_rank.name }}</b> (Cần {{ ri.next_rank.min_xp }} XP, {{ ri.next_rank.min_courses }} khóa hoàn thành, Độ tin cậy ≥ {{ ri.next_rank.min_reliability }})
+                {% else %}
+                  Bạn đã đạt hạng cao nhất!
+                {% endif %}
+              </p>
+            </div>
+            <div>
+              <button type="button" id="btn-upgrade-rank" class="btn-primary" onclick="upgradeStudentRank()">
+                ⬆️ Nâng Hạng Học Viên
+              </button>
+            </div>
+          </div>
+          <div style="margin-top:12px;height:10px;background:#fef3c7;border-radius:999px;overflow:hidden;">
+            <div id="rank-progress-fill" style="height:100%;width:{{ ri.progress_to_next_pct }}%;background:linear-gradient(90deg,#f59e0b,#d97706);"></div>
+          </div>
+          <div id="rank-upgrade-msg" style="margin-top:8px;font-size:0.84rem;color:#78350f;"></div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:14px;">
+            {% for r in ri.all_ranks %}
+            <div style="padding:10px;border-radius:10px;border:1px solid {% if r.key == ri.current_rank.key %}#f59e0b;background:#fef3c7;{% else %}#e2e8f0;background:#fff;{% endif %}text-align:center;">
+              <div style="font-size:1.3rem;">{{ r.badge }}</div>
+              <div style="font-weight:700;font-size:0.86rem;">{{ r.name }}</div>
+              <div style="font-size:0.74rem;color:#64748b;">{{ r.min_xp }} XP • {{ r.min_courses }} khóa</div>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="ai-card">
+          <h3>📊 Đánh Giá Người Dùng (Độ Tin Cậy &amp; Chất Lượng)</h3>
+          <div class="ai-summary-grid" style="margin-bottom:12px;">
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Độ tin cậy (Reliability)</div>
+              <div class="ai-summary-value">{{ ev.reliability_score }}/100</div>
+            </div>
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Chất lượng học tập (Quality)</div>
+              <div class="ai-summary-value">{{ ev.quality_score }}/100</div>
+            </div>
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Điểm Quiz TB / Tỉ lệ đạt</div>
+              <div class="ai-summary-value">{{ ev.avg_quiz_score }}% / {{ ev.pass_rate }}%</div>
+            </div>
+            <div class="ai-summary-card">
+              <div class="ai-summary-label">Xếp loại đánh giá</div>
+              <div class="ai-summary-value">{{ ev.tier_label }}</div>
+            </div>
+          </div>
+          {% if ev.manual_reviews %}
+          <div style="margin-top:10px;">
+            <strong style="font-size:0.85rem;">Nhận xét từ Quản trị viên / Giảng viên:</strong>
+            {% for mr in ev.manual_reviews %}
+            <div style="margin-top:6px;padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:0.84rem;">
+              <strong>{{ mr.evaluator_name or 'Admin' }}</strong>: Tin cậy {{ mr.reliability_rating }}/100 • Chất lượng {{ mr.quality_rating }}/100
+              {% if mr.comment %}<div style="color:#475569;margin-top:3px;">"{{ mr.comment }}"</div>{% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="ai-card">
+          <h3>🏅 Top 5 Bảng Xếp Hạng Học Viên</h3>
+          <div class="ai-reco-list">
+            {% for row in leaderboard_preview %}
+            <div class="ai-reco-item">
+              <div class="ai-reco-main">
+                <div class="ai-reco-title">#{{ row.position }} {{ row.rank_badge }} {{ row.name }} ({{ row.rank_name }})</div>
+                <div class="ai-reco-meta">{{ row.xp }} XP • Tin cậy: {{ row.reliability_score }}/100 • Chất lượng: {{ row.quality_score }}/100 • {{ row.completed_courses }} khóa xong</div>
+              </div>
+              <div class="ai-reco-side">
+                <span style="font-weight:800;color:#2563eb;">{{ row.total_score }} điểm</span>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: Home Study Mode -->
+      <div class="tab-panel" id="tab-home-study">
+        <div class="panel-header">
+          <h2>🏠 Chức Năng Học Tập Khi Về Nhà</h2>
+        </div>
+
+        <div class="ai-summary-grid" style="margin-bottom:16px;">
+          <div class="ai-summary-card">
+            <div class="ai-summary-label">Chuỗi ngày học ở nhà</div>
+            <div class="ai-summary-value" id="home-streak-val">🔥 {{ home_study.settings.home_streak }} ngày</div>
+          </div>
+          <div class="ai-summary-card">
+            <div class="ai-summary-label">Học ở nhà hôm nay</div>
+            <div class="ai-summary-value" id="home-today-min">{{ home_study.today_minutes }}/{{ home_study.settings.daily_goal_minutes }} phút</div>
+          </div>
+          <div class="ai-summary-card">
+            <div class="ai-summary-label">Giờ nhắc học buổi tối</div>
+            <div class="ai-summary-value">{{ home_study.settings.preferred_study_time }}</div>
+          </div>
+          <div class="ai-summary-card">
+            <div class="ai-summary-label">Bài cần ôn tại nhà</div>
+            <div class="ai-summary-value">{{ home_study.homework_lessons|length }} bài</div>
+          </div>
+        </div>
+
+        <div class="ai-card">
+          <h3>⚙️ Cài Đặt Mục Tiêu &amp; Nhắc Nhở Khi Về Nhà</h3>
+          <form id="home-settings-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;align-items:end;">
+            <div class="form-group" style="margin:0;">
+              <label>Mục tiêu mỗi tối (phút)</label>
+              <input type="number" id="home-goal-minutes" min="15" max="240" value="{{ home_study.settings.daily_goal_minutes }}">
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label>Khung giờ về nhà học</label>
+              <input type="time" id="home-pref-time" value="{{ home_study.settings.preferred_study_time }}">
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                <input type="checkbox" id="home-reminder-enabled" {% if home_study.settings.home_reminder_enabled %}checked{% endif %}>
+                Bật nhắc học khi về nhà
+              </label>
+            </div>
+            <button type="submit" class="btn-primary-sm">💾 Lưu lịch ở nhà</button>
+          </form>
+        </div>
+
+        <div class="ai-card">
+          <h3>📝 Bài Tập Về Nhà &amp; Tài Liệu Tải Offline</h3>
+          {% if home_study.homework_lessons %}
+          <div class="ai-reco-list">
+            {% for hl in home_study.homework_lessons %}
+            <div class="ai-reco-item">
+              <div class="ai-reco-main">
+                <div class="ai-reco-title">{{ hl.lesson_title }}</div>
+                <div class="ai-reco-meta">{{ hl.course_title }} • ⏱ {{ hl.duration_minutes or 20 }} phút</div>
+              </div>
+              <div class="ai-reco-side" style="display:flex;gap:8px;flex-wrap:wrap;">
+                <a href="{{ url_for('download_lesson_home_pack', lesson_id=hl.lesson_id) }}" class="btn-outline-sm">📥 Tải gói offline</a>
+                <a href="{{ url_for('xem_bai_hoc', lesson_id=hl.lesson_id) }}" class="btn-primary-sm">Học ngay</a>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p>Bạn không có bài tồn đọng! Hãy chọn thêm môn mới trong lộ trình hoặc ghi nhận phiên tự ôn tập bên dưới.</p>
+          {% endif %}
+        </div>
+
+        <div class="ai-card">
+          <h3>✅ Danh Sách Tự Học &amp; Ghi Nhận Phiên Học Ở Nhà</h3>
+          <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+            <input type="text" id="new-home-task-title" placeholder="VD: Ôn lại CSS Flexbox và làm quiz..." style="flex:1;min-width:220px;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;">
+            <button type="button" class="btn-outline-sm" onclick="addHomeTask()">+ Thêm việc cần làm</button>
+            <button type="button" class="btn-primary-sm" onclick="completeHomeSession(null, 'Tự ôn tập tại nhà 30 phút', 30)">🔥 Ghi nhận 30 phút học ở nhà</button>
+          </div>
+          <div id="home-tasks-list" style="display:flex;flex-direction:column;gap:8px;">
+            {% for t in home_study.tasks %}
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:{% if t.is_completed %}#f0fdf4{% else %}#fff{% endif %};">
+              <div>
+                <strong style="{% if t.is_completed %}text-decoration:line-through;color:#16a34a;{% endif %}">{{ t.title }}</strong>
+                <div style="font-size:0.78rem;color:#64748b;">{% if t.is_completed %}✅ Đã hoàn thành ({{ t.study_minutes }} phút){% else %}⏳ Chưa hoàn thành{% endif %}</div>
+              </div>
+              {% if not t.is_completed %}
+              <button type="button" class="btn-primary-sm" onclick="completeHomeSession({{ t.id }}, {{ t.title|tojson }}, 25)">✓ Hoàn thành</button>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="ai-card">
+          <h3>📒 Ghi Chú Đã Đồng Bộ (Xem lại khi về nhà)</h3>
+          {% if home_study.synced_notes %}
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            {% for sn in home_study.synced_notes %}
+            <div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>{{ sn.lesson_title }} ({{ sn.course_title }})</strong>
+                <a href="{{ url_for('xem_bai_hoc', lesson_id=sn.lesson_id) }}#ltab-notes" class="btn-outline-sm" style="font-size:0.75rem;">Mở ghi chú</a>
+              </div>
+              <div style="font-size:0.84rem;color:#475569;margin-top:4px;white-space:pre-line;">{{ sn.content[:240] }}</div>
+            </div>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p style="font-size:0.86rem;color:#64748b;">Chưa có ghi chú nào được đồng bộ. Khi học bài, ghi chú của bạn sẽ tự động lưu tại đây.</p>
           {% endif %}
         </div>
       </div>
@@ -446,27 +900,37 @@
       <!-- Tab: Profile -->
       <div class="tab-panel" id="tab-profile">
         <div class="panel-header">
-          <h2>Thông Tin Cá Nhân</h2>
+          <h2>Chỉnh Sửa Thông Tin Cá Nhân</h2>
         </div>
         <div class="profile-form-card">
-          <div style="display:flex;align-items:flex-start;gap:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:12px 16px;margin-bottom:20px;font-size:0.88rem;color:#1e40af;line-height:1.6;">
-            <span style="font-size:1.1rem;">ℹ️</span>
-            <span>Thông tin cá nhân chỉ được thiết lập một lần. Nếu cần thay đổi, vui lòng <a href="{{ url_for('lien_he') }}" style="font-weight:700;color:var(--brand-600);text-decoration:underline;">liên hệ Admin</a>.</span>
-          </div>
-          <div class="form-row-2">
-            <div class="form-group">
-              <label>Họ và Tên</label>
-              <input type="text" value="{{ user.name }}" disabled style="background:var(--neutral-50);cursor:not-allowed;">
+          <form id="profile-form" class="form-card">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="profile_name">Họ và Tên</label>
+                <input type="text" id="profile_name" name="name" value="{{ user.name }}" required minlength="2" placeholder="Nhập họ và tên của bạn">
+              </div>
+              <div class="form-group">
+                <label for="profile_email">Email</label>
+                <input type="email" id="profile_email" name="email" value="{{ user.email }}" required placeholder="Nhập địa chỉ email">
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="profile_phone">Số Điện Thoại</label>
+                <input type="text" id="profile_phone" name="phone" value="{{ user.phone if user.phone else '' }}" placeholder="Ví dụ: 0901234567">
+              </div>
+              <div class="form-group">
+                <label>Ngày Tham Gia</label>
+                <input type="text" value="{{ (user.created_at|string)[:10] if user.created_at else 'N/A' }}" disabled style="opacity:0.75;cursor:not-allowed;">
+              </div>
             </div>
             <div class="form-group">
-              <label>Email</label>
-              <input type="email" value="{{ user.email }}" disabled style="background:var(--neutral-50);cursor:not-allowed;">
+              <label for="profile_bio">Giới Thiệu / Mục Tiêu Học Tập</label>
+              <textarea id="profile_bio" name="bio" rows="3" placeholder="Giới thiệu ngắn về bản thân hoặc mục tiêu học tập của bạn...">{{ user.bio if user.bio else '' }}</textarea>
             </div>
-          </div>
-          <div class="form-group">
-            <label>Ngày Tham Gia</label>
-            <input type="text" value="{{ user.created_at[:10] if user.created_at else 'N/A' }}" disabled style="background:var(--neutral-50);cursor:not-allowed;">
-          </div>
+            <div id="profile-msg" class="form-message"></div>
+            <button type="submit" class="btn-primary">💾 Lưu Thông Tin Cá Nhân</button>
+          </form>
         </div>
 
         <!-- Bank Info Section -->
