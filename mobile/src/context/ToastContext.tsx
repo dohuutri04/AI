@@ -38,11 +38,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       {toast.visible ? (
         <View
+          pointerEvents="none"
           style={{
             position: 'absolute',
             left: 16,
             right: 16,
-            bottom: 24,
+            bottom: 84,
             backgroundColor: bgColor(toast.type),
             borderRadius: 10,
             paddingVertical: 12,

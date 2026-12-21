@@ -807,6 +807,95 @@ def api_mobile_update_profile():
         return api_error(res.get('message', 'Cập nhật thất bại.'), code)
     return api_ok(res['data'], res['message'])
 
+
+@app.route('/api/mobile/auth/change-password', methods=['POST'])
+@login_required
+def api_mobile_change_password():
+    payload = request.get_json(silent=True) or request.form
+    current_pw = (payload.get('current_password') or '').strip()
+    new_pw = (payload.get('new_password') or '').strip()
+    confirm_pw = (payload.get('confirm_password') or '').strip()
+    if not current_pw or not new_pw:
+        return api_error('Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.', 'VALIDATION_ERROR', 400)
+    if len(new_pw) < 6:
+        return api_error('Mật khẩu mới phải có ít nhất 6 ký tự.', 'VALIDATION_ERROR', 400)
+    if new_pw != confirm_pw:
+        return api_error('Xác nhận mật khẩu mới không khớp.', 'VALIDATION_ERROR', 400)
+    conn = get_db()
+    user = conn.execute('SELECT id, password FROM users WHERE id=?', (session['user_id'],)).fetchone()
+    if not user or not check_password_hash(user['password'], current_pw):
+        conn.close()
+        return api_error('Mật khẩu hiện tại không đúng.', 'INVALID_PASSWORD', 400)
+    conn.execute('UPDATE users SET password=? WHERE id=?', (generate_password_hash(new_pw), session['user_id']))
+    conn.commit()
+    conn.close()
+    return api_ok({}, 'Đổi mật khẩu thành công!')
+
+
+@app.route('/api/mobile/account/overview')
+@login_required
+def api_mobile_account_overview():
+    conn = get_db()
+    ensure_user_profile_columns(conn)
+    ensure_learning_ecosystem_tables(conn)
+    uid = session['user_id']
+    user = conn.execute(
+        'SELECT id, name, email, COALESCE(phone, "") as phone, COALESCE(bio, "") as bio, '
+        'COALESCE(wallet_balance, 0) as wallet_balance, COALESCE(student_rank, "dong") as student_rank '
+        'FROM users WHERE id=?',
+        (uid,),
+    ).fetchone()
+    if not user:
+        conn.close()
+        return api_error('Không tìm thấy người dùng.', 'USER_NOT_FOUND', 404)
+
+    enrolled_rows = conn.execute(
+        'SELECT c.id, c.title, c.level, c.price, u.name as instructor_name, e.progress, e.enrolled_at, '
+        'COALESCE('
+        '  (SELECT l.id FROM lessons l WHERE l.course_id=c.id '
+        '   AND l.id NOT IN (SELECT lp.lesson_id FROM lesson_progress lp WHERE lp.user_id=?) '
+        '   ORDER BY l.order_num ASC LIMIT 1), '
+        '  (SELECT l.id FROM lessons l WHERE l.course_id=c.id ORDER BY l.order_num ASC LIMIT 1)'
+        ') as first_lesson_id '
+        'FROM enrollments e JOIN courses c ON e.course_id=c.id '
+        'LEFT JOIN users u ON c.instructor_id=u.id '
+        'WHERE e.user_id=? ORDER BY e.enrolled_at DESC',
+        (uid, uid),
+    ).fetchall()
+
+    created_rows = conn.execute(
+        'SELECT id, title, status, price, total_students FROM courses WHERE instructor_id=? ORDER BY created_at DESC',
+        (uid,),
+    ).fetchall()
+
+    wallet_txns = conn.execute(
+        'SELECT id, type, amount, description, status, created_at FROM wallet_transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 20',
+        (uid,),
+    ).fetchall()
+
+    notifications = conn.execute(
+        'SELECT id, title, message, link, is_read, created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 20',
+        (uid,),
+    ).fetchall()
+    unread_row = conn.execute(
+        'SELECT COUNT(*) as cnt FROM notifications WHERE user_id=? AND is_read=0',
+        (uid,),
+    ).fetchone()
+    warning_history = get_user_warning_history(conn, uid)
+    course_review_map = get_user_course_review_map(conn, uid)
+    conn.close()
+
+    return api_ok({
+        'user': dict(user),
+        'enrolled_courses': [dict(r) for r in enrolled_rows],
+        'created_courses': [dict(r) for r in created_rows],
+        'wallet_txns': [dict(r) for r in wallet_txns],
+        'notifications': [dict(r) for r in notifications],
+        'unread_notifications': unread_row['cnt'] if unread_row else 0,
+        'warning_history': warning_history,
+        'course_review_map': course_review_map,
+    })
+
 @app.route('/enroll/<int:course_id>', methods=['POST'])
 @login_required
 def enroll(course_id):
@@ -2261,7 +2350,13 @@ def api_mobile_me():
     if 'user_id' not in session:
         return api_error('Chưa đăng nhập.', 'UNAUTHORIZED', 401)
     conn = get_db()
-    user = conn.execute('SELECT id, name, email FROM users WHERE id=?', (session['user_id'],)).fetchone()
+    ensure_user_profile_columns(conn)
+    user = conn.execute(
+        'SELECT id, name, email, COALESCE(phone, "") as phone, COALESCE(bio, "") as bio, '
+        'COALESCE(wallet_balance, 0) as wallet_balance, COALESCE(student_rank, "dong") as student_rank '
+        'FROM users WHERE id=?',
+        (session['user_id'],),
+    ).fetchone()
     conn.close()
     if not user:
         return api_error('Không tìm thấy người dùng.', 'USER_NOT_FOUND', 404)

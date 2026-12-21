@@ -5,6 +5,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { DefaultTheme, DarkTheme } from '@react-navigation/native';
 import React from 'react';
 import { ActivityIndicator, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../context/ThemeContext';
 import { AuthScreen } from '../screens/AuthScreen';
@@ -14,7 +15,7 @@ import { DashboardScreen } from '../screens/DashboardScreen';
 import { LeaderboardScreen } from '../screens/LeaderboardScreen';
 import { LearningScreen } from '../screens/LearningScreen';
 import { RecruitmentScreen } from '../screens/RecruitmentScreen';
-import { SettingsScreen } from '../screens/SettingsScreen';
+import { ProfileScreen } from '../screens/ProfileScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -27,16 +28,28 @@ function tabIcon(routeName: string, focused: boolean) {
   if (routeName === 'Learning') return <Ionicons name={focused ? 'school' : 'school-outline'} color={color} size={size} />;
   if (routeName === 'Leaderboard') return <Ionicons name={focused ? 'trophy' : 'trophy-outline'} color={color} size={size} />;
   if (routeName === 'Recruitment') return <Ionicons name={focused ? 'briefcase' : 'briefcase-outline'} color={color} size={size} />;
-  return <Ionicons name={focused ? 'settings' : 'settings-outline'} color={color} size={size} />;
+  return <Ionicons name={focused ? 'person' : 'person-outline'} color={color} size={size} />;
 }
 
 function MainTabs() {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(8, insets.bottom);
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
         headerStyle: { backgroundColor: '#f8fafc' },
         headerTitleStyle: { fontWeight: '700' },
-        tabBarStyle: { height: 64, paddingBottom: 8, paddingTop: 6 },
+        tabBarStyle: {
+          height: 58 + bottomPad,
+          paddingBottom: bottomPad,
+          paddingTop: 6,
+          backgroundColor: '#ffffff',
+          borderTopWidth: 1,
+          borderTopColor: '#e2e8f0',
+        },
+        tabBarHideOnKeyboard: true,
+        tabBarAllowFontScaling: false,
+        tabBarLabelStyle: { fontSize: 11, fontWeight: '600' },
         tabBarActiveTintColor: '#2563eb',
         tabBarInactiveTintColor: '#64748b',
         tabBarIcon: ({ focused }) => tabIcon(route.name, focused),
@@ -47,7 +60,7 @@ function MainTabs() {
       <Tab.Screen name="Learning" component={LearningScreen} options={{ title: 'Học tập' }} />
       <Tab.Screen name="Leaderboard" component={LeaderboardScreen} options={{ title: 'Xếp hạng' }} />
       <Tab.Screen name="Recruitment" component={RecruitmentScreen} options={{ title: 'Tuyển GV' }} />
-      <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Cài đặt' }} />
+      <Tab.Screen name="Profile" component={ProfileScreen} options={{ title: 'Hồ sơ' }} />
     </Tab.Navigator>
   );
 }

@@ -274,6 +274,95 @@ export const api = {
   aiProfile() {
     return request<{ profile: AiProfile }>('/api/mobile/ai-profile');
   },
+  accountOverview() {
+    return request<{
+      user: User;
+      enrolled_courses: Array<{
+        id: number;
+        title: string;
+        level?: string;
+        price?: number;
+        instructor_name?: string;
+        progress?: number;
+        enrolled_at?: string;
+        first_lesson_id?: number | null;
+      }>;
+      created_courses: Array<{
+        id: number;
+        title: string;
+        status?: string;
+        price?: number;
+        total_students?: number;
+      }>;
+      wallet_txns: Array<{
+        id: number;
+        type: string;
+        amount: number;
+        description?: string;
+        status?: string;
+        created_at?: string;
+      }>;
+      notifications: Array<{
+        id: number;
+        title: string;
+        message?: string;
+        is_read: number;
+        created_at?: string;
+      }>;
+      unread_notifications: number;
+      warning_history: Array<{
+        id?: number;
+        course_title?: string;
+        warning_level?: number;
+        reason?: string;
+        created_at?: string;
+      }>;
+    }>('/api/mobile/account/overview');
+  },
+  updateProfile(payload: { name: string; email: string; phone: string; bio: string }) {
+    return request<{ name: string; email: string; phone: string; bio: string }>('/api/mobile/auth/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  changePassword(payload: { current_password: string; new_password: string; confirm_password: string }) {
+    return request<null>('/api/mobile/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  walletDepositRequest(amount: number, bankName: string, transferContent: string) {
+    const body = new URLSearchParams({
+      amount: String(amount),
+      bank_name: bankName,
+      transfer_content: transferContent,
+    }).toString();
+    return request<null>('/wallet/deposit-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+  },
+  walletWithdrawRequest(amount: number, bankInfo: string) {
+    const body = new URLSearchParams({
+      amount: String(amount),
+      bank_info: bankInfo,
+    }).toString();
+    return request<null>('/wallet/withdraw-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+  },
+  markNotificationsRead() {
+    return request<null>('/api/notifications/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  },
   async applyTeacherJob(jobId: number, payload: { bio: string; experience_summary: string; contact_email: string; contact_phone: string }) {
     const form = new FormData();
     form.append('bio', payload.bio);

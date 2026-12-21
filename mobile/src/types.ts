@@ -9,6 +9,9 @@ export type User = {
   id: number;
   name: string;
   email: string;
+  phone?: string;
+  bio?: string;
+  wallet_balance?: number;
   student_rank?: string;
 };
 

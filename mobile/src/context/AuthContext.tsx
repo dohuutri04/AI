@@ -9,6 +9,7 @@ type AuthContextValue = {
   login: (email: string, password: string) => Promise<{ ok: boolean; message?: string }>;
   register: (name: string, email: string, password: string) => Promise<{ ok: boolean; message?: string }>;
   logout: () => Promise<void>;
+  updateLocalUser: (patch: Partial<User>) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -65,6 +66,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         await setAuthToken(null);
         await AsyncStorage.removeItem('auth_user');
+      },
+      updateLocalUser: async (patch) => {
+        setUser((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, ...patch };
+          AsyncStorage.setItem('auth_user', JSON.stringify(next));
+          return next;
+        });
       },
     }),
     [user, loading]
